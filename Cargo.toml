@@ -1,0 +1,52 @@
+[workspace]
+members = ["core"]
+default-members = [".", "core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+jiff = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = "0.62"
+
+[package]
+name = "ariane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Un explorateur de fichiers qui retrouve toujours son chemin."
+
+[dependencies]
+ariane-core = { path = "core" }
+async-channel = "2"
+gpui-kit = { version = "1.1.0", features = ["syntect"] }
+image = { version = "0.25", default-features = false }
+jiff.workspace = true
+notify = "9"
+raw-window-handle = "0.6"
+serde.workspace = true
+smallvec = "1"
+
+[features]
+# Pilote de test (clics et captures), actif seulement en debug avec GPUI_KIT_DRIVER.
+pilote = ["gpui-kit/driver"]
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
