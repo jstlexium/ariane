@@ -41,6 +41,9 @@ struct Pane {
     active: usize,
 }
 
+/// Temps pendant lequel l'action finie reste proposée en bas.
+const OFFER: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Ce qui s'affiche par-dessus la fenêtre.
 enum Over {
     Palette(Entity<PaletteView>),
@@ -56,6 +59,8 @@ pub struct Shell {
     pane: usize,
     closed: Vec<Place>,
     fil: Fil,
+    /// Le nœud proposé en bas de la fenêtre, et le délai qui le retire.
+    offer: Option<(u64, Task<()>)>,
     /// Le panneau de droite montre l'historique plutôt que l'aperçu.
     history: bool,
     preview: Entity<PreviewView>,
@@ -88,6 +93,7 @@ impl Shell {
             pane: 0,
             closed: Vec::new(),
             fil: fil::load(FIL),
+            offer: None,
             history: false,
             preview: cx.new(|_| PreviewView::new()),
             transfers,
@@ -312,15 +318,25 @@ impl Shell {
         cx.global_mut::<SizeCache>().forget(&changed);
         // Une autre fenêtre d'Ariane a pu ajouter ses actions au même fil.
         self.fil = fil::load(FIL);
-        match knot {
-            Some(id) => self.fil.flip(*id, report),
+        let touched = match knot {
+            Some(id) => {
+                self.fil.flip(*id, report);
+                Some(*id)
+            }
             // Une suppression définitive laisse une trace, même sans retour possible.
             None if !report.steps.is_empty()
                 || (matches!(job, Job::Erase(_) | Job::Purge(_)) && report.errors.is_empty()) =>
             {
-                self.fil.record(job.label(), ops::now(), report.steps.clone());
+                Some(self.fil.record(job.label(), ops::now(), report.steps.clone()))
             }
-            None => {}
+            None => None,
+        };
+        if let Some(id) = touched {
+            let hide = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(OFFER).await;
+                let _ = this.update(cx, |this, cx| this.drop_offer(cx));
+            });
+            self.offer = Some((id, hide));
         }
         if let Err(error) = fil::save(FIL, &self.fil) {
             window.push_notification(Notification::error(format!("Le fil n’a pas pu être enregistré : {error}")), cx);
@@ -1225,11 +1241,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// La dernière action, toujours visible, avec son retour en arrière.
-    fn last_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn drop_offer(&mut self, cx: &mut Context<Self>) {
+        self.offer = None;
+        cx.notify();
+    }
+
+    /// L'action qui vient de finir, avec son retour en arrière. Le fil la garde ensuite.
+    fn last_action(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let p = palette(cx);
-        let last = self.fil.knots().last().cloned();
-        div()
+        let knot = self.fil.get(self.offer.as_ref()?.0)?.clone();
+        let label = if knot.undone { format!("Annulé : {}", knot.label) } else { knot.label.clone() };
+        let button = if knot.undone { "Rétablir" } else { "Annuler" };
+        let bar = div()
             .h(px(36.))
             .w_full()
             .flex_none()
@@ -1247,41 +1270,39 @@ impl Shell {
                     .rounded_full()
                     .border_2()
                     .border_color(p.fil)
-                    .when(last.as_ref().is_some_and(|knot| !knot.undone), |dot| dot.bg(p.fil)),
+                    .when(!knot.undone, |dot| dot.bg(p.fil)),
             )
-            .map(|bar| match last {
-                None => bar.child("Le fil commence ici : chaque action pourra être annulée."),
-                Some(knot) => {
-                    let label = if knot.undone { format!("Annulé : {}", knot.label) } else { knot.label.clone() };
-                    let button = if knot.undone { "Rétablir" } else { "Annuler" };
-                    let can = !knot.steps.is_empty();
-                    bar.child(
-                        div()
-                            .id("derniere")
-                            .min_w_0()
-                            .truncate()
-                            .hover(|style| style.text_color(p.ink))
-                            .child(label)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(true, window, cx))),
-                    )
-                    .when(can, |bar| {
-                        bar.child(
-                            div()
-                                .id("retour-arriere")
-                                .flex_none()
-                                .px_2()
-                                .rounded(px(4.))
-                                .text_color(p.ink)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .hover(|style| style.bg(p.hover))
-                                .child(button)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.flip(Some(knot.clone()), window, cx);
-                                })),
-                        )
-                    })
-                }
+            .child(
+                div()
+                    .id("derniere")
+                    .min_w_0()
+                    .truncate()
+                    .hover(|style| style.text_color(p.ink))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(true, window, cx))),
+            )
+            .when(!knot.steps.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .id("retour-arriere")
+                        .flex_none()
+                        .px_2()
+                        .rounded(px(4.))
+                        .text_color(p.ink)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(|style| style.bg(p.hover))
+                        .child(button)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.flip(Some(knot.clone()), window, cx);
+                        })),
+                )
             })
+            .child(
+                icon_button("fermer-offre", IconName::X, "Fermer", false, cx)
+                    .size(px(20.))
+                    .on_click(cx.listener(|this, _, _, cx| this.drop_offer(cx))),
+            );
+        Some(bar)
     }
 
     /// Le volet de droite : le fil des actions, ou l'aperçu là où il y a la place.
@@ -1647,7 +1668,8 @@ impl Render for Shell {
             )
             .child(self.transfers.clone())
             .children(self.shelf(cx))
-            .child(self.last_action(cx))
+            .children(self.last_action(cx))
+            .when(self.offer.is_none(), |root| root.child(div().h(px(8.)).flex_none()))
             .children(self.over(cx))
     }
 }
