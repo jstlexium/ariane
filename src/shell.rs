@@ -22,6 +22,7 @@ use crate::cleanup::{Asked, Cleanup};
 use crate::duplicates::Duplicates as DuplicatesView;
 use crate::icones;
 use crate::palette::{Chosen, Palette as PaletteView};
+use crate::premiers_pas::{Done, FirstSteps};
 use crate::preview::Preview as PreviewView;
 use crate::reglages::{Settings, View};
 use crate::rename::RenameMany;
@@ -47,6 +48,7 @@ enum Over {
     Rename(Entity<RenameMany>),
     Duplicates(Entity<DuplicatesView>),
     Cleanup(Entity<Cleanup>),
+    FirstSteps(Entity<FirstSteps>),
 }
 
 pub struct Shell {
@@ -110,6 +112,9 @@ impl Shell {
         }
         shell.pane = 0;
         shell.browser().read(cx).focus.clone().focus(window, cx);
+        if !Settings::get(cx).welcomed {
+            shell.first_steps(window, cx);
+        }
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
@@ -288,6 +293,8 @@ impl Shell {
         let mut changed = job.leaving();
         changed.extend(report.steps.iter().flat_map(|step| step.paths()));
         cx.global_mut::<SizeCache>().forget(&changed);
+        // Une autre fenêtre d'Ariane a pu ajouter ses actions au même fil.
+        self.fil = fil::load(FIL);
         match knot {
             Some(id) => self.fil.flip(*id, report),
             // Une suppression définitive laisse une trace, même sans retour possible.
@@ -436,9 +443,14 @@ impl Shell {
 
     /// Défait un nœud, ou le rétablit s'il était défait.
     fn flip(&mut self, knot: Option<Knot>, window: &mut Window, cx: &mut Context<Self>) {
+        self.fil = fil::load(FIL);
         match knot {
             // Deux annulations à la fois se marcheraient dessus.
             Some(_) if self.transfers.read(cx).undoing() => {}
+            Some(knot) if self.fil.get(knot.id) != Some(&knot) => {
+                window.push_notification(Notification::info("Le fil a changé dans une autre fenêtre."), cx);
+                cx.notify();
+            }
             Some(knot) => {
                 let label = format!("{} : {}", if knot.undone { "Rétablir" } else { "Annuler" }, knot.label);
                 self.start(Job::Undo { label, steps: knot.steps }, Some(knot.id), cx);
@@ -503,8 +515,25 @@ impl Shell {
 
     // ---- Par-dessus la fenêtre ----
 
+    fn first_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_over(window, cx);
+        let view = cx.new(|_| FirstSteps::default());
+        cx.subscribe_in(&view, window, |this, _, done: &Done, window, cx| {
+            this.close_over(window, cx);
+            if done.space {
+                this.browser().update(cx, |browser, cx| browser.show_space(window, cx));
+            }
+        })
+        .detach();
+        self.focus.focus(window, cx);
+        self.over = Some(Over::FirstSteps(view));
+        cx.notify();
+    }
+
     fn close_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.over = None;
+        if matches!(self.over.take(), Some(Over::FirstSteps(_))) && !Settings::get(cx).welcomed {
+            Settings::change(cx, |settings| settings.welcomed = true);
+        }
         self.preview.update(cx, |preview, _| preview.large = false);
         self.browser().read(cx).focus.clone().focus(window, cx);
         cx.notify();
@@ -1258,6 +1287,7 @@ impl Shell {
             Over::Rename(view) => (sheet(view.clone().into_any_element()), false),
             Over::Duplicates(view) => (sheet(view.clone().into_any_element()), false),
             Over::Cleanup(view) => (sheet(view.clone().into_any_element()), false),
+            Over::FirstSteps(view) => (sheet(view.clone().into_any_element()).w(px(640.)).h(px(410.)), false),
         };
         Some(
             div()
@@ -1270,7 +1300,12 @@ impl Shell {
                 .when(!top, |veil| veil.items_center())
                 .bg(hsla(0.56, 0.3, 0.06, if p.dark { 0.45 } else { 0.2 }))
                 .occlude()
-                .on_click(cx.listener(|this, _, window, cx| this.close_over(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // Un clic à côté ne doit pas faire disparaître les premiers pas pour de bon.
+                    if !matches!(this.over, Some(Over::FirstSteps(_))) {
+                        this.close_over(window, cx);
+                    }
+                }))
                 .child(view.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
         )
     }
@@ -1336,6 +1371,16 @@ impl Render for Shell {
             .bg(p.chrome)
             .text_color(p.ink)
             .on_drag_move(cx.listener(Self::drag_left))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let Some(Over::FirstSteps(view)) = &this.over else { return };
+                match event.keystroke.key.as_str() {
+                    // Un bouton choisi au clavier répond déjà lui-même à Entrée.
+                    "enter" if this.focus.is_focused(window) => view.update(cx, |view, cx| view.next(cx)),
+                    "right" => view.update(cx, |view, cx| view.go(view.step + 1, cx)),
+                    "left" => view.update(cx, |view, cx| view.back(cx)),
+                    _ => {}
+                }
+            }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.over.is_some() {
                     cx.stop_propagation();
@@ -1398,8 +1443,14 @@ impl Render for Shell {
             Erase => |this, window, cx| this.erase(this.chosen(cx), "", window, cx);
             NewFolder => |this, _, cx| this.create(false, cx);
             NewFile => |this, _, cx| this.create(true, cx);
-            Undo => |this, window, cx| this.flip(this.fil.to_undo().cloned(), window, cx);
-            Redo => |this, window, cx| this.flip(this.fil.to_redo().cloned(), window, cx);
+            Undo => |this, window, cx| {
+                this.fil = fil::load(FIL);
+                this.flip(this.fil.to_undo().cloned(), window, cx)
+            };
+            Redo => |this, window, cx| {
+                this.fil = fil::load(FIL);
+                this.flip(this.fil.to_redo().cloned(), window, cx)
+            };
             History => |this, window, cx| this.toggle_panel(true, window, cx);
             Preview => |this, window, cx| this.toggle_panel(false, window, cx);
             ToShelf => |this, _, cx| this.put_on_shelf(this.chosen(cx), cx);
@@ -1428,6 +1479,16 @@ impl Render for Shell {
                 // Le mode performance suspend la mesure : la demander en fait sortir.
                 let edit = |s: &mut Settings| (s.sizes, s.performance) = (!s.sizes || s.performance, false);
                 this.change_settings(edit, window, cx)
+            };
+            FirstRun => |this, window, cx| this.first_steps(window, cx);
+            ToggleWinE => |_, window, cx| {
+                let on = !win::has_win_e();
+                let note = match win::set_win_e(on) {
+                    Ok(()) if on => Notification::success("Win+E ouvre maintenant Ariane."),
+                    Ok(()) => Notification::success("Win+E ouvre de nouveau l’Explorateur de Windows."),
+                    Err(error) => Notification::error(format!("Win+E n’a pas pu être changé : {error}")),
+                };
+                window.push_notification(note, cx);
             };
             TogglePerformance => |this, window, cx| {
                 this.change_settings(|s| s.performance = !s.performance, window, cx)

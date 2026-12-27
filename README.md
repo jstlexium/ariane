@@ -29,6 +29,12 @@ revenir en arrière.
 
 Il faut Windows 10 (2004 ou plus récent) ou Windows 11, en 64 bits. Aucun droit administrateur n'est demandé.
 
+Au premier lancement, quelques étapes règlent l'essentiel. Elles proposent d'ouvrir Ariane avec `Win+E` à la
+place de l'Explorateur de Windows. Ce choix se change ensuite dans le menu des réglages, et le désactiver rend
+`Win+E` à l'Explorateur. Si tu utilises l'exécutable seul, désactive-le avant de le déplacer ou de le supprimer.
+
+![Les premiers pas : choisir d'ouvrir Ariane avec Win+E](assets/captures/premiers-pas.png)
+
 ## Ce qu'il fait
 
 **Le fil, pour tout annuler.** Chaque action sur le disque (copier, déplacer, renommer, créer, mettre à
@@ -155,8 +161,9 @@ Réglages et fil sont dans `%LOCALAPPDATA%\Ariane`. Rien n'est envoyé sur Inter
   entier prend plus longtemps qu'avec WizTree.
 - Un fichier présent sous plusieurs noms (liens physiques, nombreux dans `C:\Windows`) est compté à chaque nom.
 - Le ménage ne touche ni aux dossiers de Windows, ni à ce qui demande les droits administrateur.
-- Pas encore : serveurs SFTP, archives ouvertes comme des dossiers, étiquettes, sélection au lasso,
-  remplacement de `Win+E`.
+- Pas encore : serveurs SFTP, archives ouvertes comme des dossiers, étiquettes, sélection au lasso.
+- `Win+E` peut ouvrir Ariane, mais un dossier ouvert depuis une autre application s'ouvre toujours dans
+  l'Explorateur.
 
 ## D'où viennent les idées
 

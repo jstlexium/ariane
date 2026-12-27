@@ -19,6 +19,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
+use windows::Win32::System::Registry::*;
 use windows::Win32::System::RestartManager::*;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -506,6 +507,58 @@ pub fn terminal(dir: &Path) -> io::Result<()> {
         const CREATE_NEW_CONSOLE: u32 = 0x10;
         std::process::Command::new("powershell.exe").current_dir(dir).creation_flags(CREATE_NEW_CONSOLE).spawn()
     })?;
+    Ok(())
+}
+
+/// Ce que Windows lance pour `Win+E`, pour cet utilisateur seulement. Sans cette clé, c'est l'Explorateur.
+const WIN_E: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
+
+fn win_e_command() -> io::Result<Vec<u16>> {
+    Ok(text(&format!("\"{}\"", std::env::current_exe()?.display())))
+}
+
+/// `Win+E` ouvre-t-il cet exécutable ?
+pub fn has_win_e() -> bool {
+    let (key, mut found) = (text(&format!(r"{WIN_E}\command")), [0u16; 1024]);
+    let mut size = size_of_val(&found) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            None,
+            RRF_RT_REG_SZ,
+            None,
+            Some(found.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && win_e_command().is_ok_and(|ours| from_wide(&ours) == from_wide(&found))
+}
+
+/// Donne `Win+E` à cet exécutable, ou le rend à l'Explorateur.
+pub fn set_win_e(on: bool) -> io::Result<()> {
+    if !on {
+        let key = text(WIN_E);
+        return unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) }.ok().map_err(io_error);
+    }
+    let key = text(&format!(r"{WIN_E}\command"));
+    // « DelegateExecute » vide masque celui de Windows, qui passerait avant la commande.
+    for (name, value) in [("DelegateExecute", text("")), ("", win_e_command()?)] {
+        let name = text(name);
+        let bytes = size_of_val(value.as_slice()) as u32;
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                REG_SZ.0,
+                Some(value.as_ptr().cast()),
+                bytes,
+            )
+        }
+        .ok()
+        .map_err(io_error)?;
+    }
     Ok(())
 }
 

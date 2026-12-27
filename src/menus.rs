@@ -106,11 +106,13 @@ pub fn settings(menu: PopupMenu, focus: FocusHandle, cx: &mut App) -> PopupMenu 
             Box::new(ToggleSizes),
         )
         .menu_with_check("Vérifier chaque copie", settings.verify, Box::new(ToggleVerify))
+        .menu_with_check("Ouvrir Ariane avec Win+E", win::has_win_e(), Box::new(ToggleWinE))
         .menu_with_check("Mode performance", settings.performance, Box::new(TogglePerformance))
         .separator()
         .menu_with_check("Couleurs de Windows", settings.theme == Mode::System, Box::new(ThemeSystem))
         .menu_with_check("Couleurs claires", settings.theme == Mode::Light, Box::new(ThemeLight))
         .menu_with_check("Couleurs sombres", settings.theme == Mode::Dark, Box::new(ThemeDark))
         .separator()
+        .menu("Revoir les premiers pas", Box::new(FirstRun))
         .menu("Toutes les commandes", Box::new(Palette))
 }

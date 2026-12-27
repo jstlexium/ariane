@@ -44,6 +44,8 @@ pub struct Settings {
     pub planets: bool,
     pub sort: Sort,
     pub pins: Vec<PathBuf>,
+    /// Les premiers pas ont été vus.
+    pub welcomed: bool,
     /// Onglets ouverts, par volet.
     pub tabs: Vec<Vec<PathBuf>>,
 }
@@ -61,6 +63,7 @@ impl Default for Settings {
             planets: true,
             sort: Sort::default(),
             pins: Vec::new(),
+            welcomed: false,
             tabs: Vec::new(),
         }
     }

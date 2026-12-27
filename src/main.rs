@@ -10,6 +10,7 @@ mod icones;
 mod images;
 mod menus;
 mod palette;
+mod premiers_pas;
 mod preview;
 mod reglages;
 mod rename;
@@ -107,6 +108,8 @@ commands! {
     SystemMenu, "Menu de Windows", "", true;
     Terminal, "Ouvrir un terminal ici", "", false;
     ToggleSizes, "Mesurer les dossiers tout seul", "", false;
+    ToggleWinE, "Ouvrir Ariane avec Win+E, à la place de l’Explorateur", "", false;
+    FirstRun, "Revoir les premiers pas", "", false;
     TogglePerformance, "Mode performance, pour les petits PC", "", false;
     ToggleVerify, "Vérifier chaque copie", "", false;
     ThemeSystem, "Couleurs de Windows", "", false;
