@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fold;
+use crate::{fold, win};
 
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
@@ -79,6 +79,8 @@ pub struct Entry {
     pub link: bool,
     /// Fichier en ligne seulement (OneDrive) : l'ouvrir le téléchargerait.
     pub cloud: bool,
+    /// Dans la corbeille seulement : où il était. `modified` est alors la date de suppression.
+    pub origin: Option<PathBuf>,
 }
 
 impl Entry {
@@ -102,6 +104,7 @@ impl Entry {
             cloud: attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0,
             name,
             path,
+            origin: None,
         }
     }
 
@@ -135,6 +138,23 @@ pub fn read_dir(dir: &Path) -> std::io::Result<Vec<Entry>> {
         entries.push(Entry::build(item.file_name().to_string_lossy().into_owned(), item.path(), &meta));
     }
     Ok(entries)
+}
+
+/// Contenu de la corbeille, sous les noms d'origine. Un dossier y a déjà sa taille.
+pub fn read_bin() -> std::io::Result<Vec<Entry>> {
+    let entry = |one: win::Binned| {
+        let name = one.origin.file_name()?.to_string_lossy().into_owned();
+        let meta = one.in_bin.symlink_metadata().ok()?;
+        Some(Entry {
+            size: one.size,
+            modified: Some(one.deleted),
+            // Rien n'est tu ici : tout ce qui est montré sera effacé en la vidant.
+            hidden: false,
+            origin: Some(one.origin),
+            ..Entry::build(name, one.in_bin, &meta)
+        })
+    };
+    Ok(win::binned()?.into_iter().filter_map(entry).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

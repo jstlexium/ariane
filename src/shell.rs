@@ -11,7 +11,7 @@ use ariane_core::win;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -166,6 +166,19 @@ impl Shell {
         self.activate(self.pane, at, window, cx);
     }
 
+    /// Un seul onglet de paramètres : le rouvrir le montre.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_over(window, cx);
+        let open =
+            self.panes.iter().enumerate().find_map(|(at, pane)| {
+                Some((at, pane.tabs.iter().position(|tab| tab.read(cx).place == Place::Settings)?))
+            });
+        match open {
+            Some((pane, tab)) => self.activate(pane, tab, window, cx),
+            None => self.open_tab(Place::Settings, window, cx),
+        }
+    }
+
     fn activate(&mut self, pane: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.pane = pane;
         self.panes[pane].active = tab;
@@ -219,7 +232,10 @@ impl Shell {
         let tabs = self
             .panes
             .iter()
-            .map(|pane| pane.tabs.iter().map(|tab| tab.read(cx).folder().unwrap_or(Path::new("")).into()).collect())
+            .map(|pane| {
+                let tabs = pane.tabs.iter().map(|tab| tab.read(cx)).filter(|tab| tab.place != Place::Settings);
+                tabs.map(|tab| tab.folder().unwrap_or(Path::new("")).into()).collect()
+            })
             .collect();
         Settings::change(cx, |settings| settings.tabs = tabs);
     }
@@ -268,6 +284,7 @@ impl Shell {
                 let copy = copy.unwrap_or_else(|| paths.first().is_some_and(|path| disk(path) != disk(dest)));
                 self.transfer(paths.clone(), dest.clone(), copy, window, cx);
             }
+            Event::Look => self.look(window, cx),
             Event::OpenTab(path) => self.open_tab(Place::Folder(path.clone()), window, cx),
             Event::RenameMany(paths) => self.rename_many(paths.clone(), window, cx),
             Event::Failed(text) => window.push_notification(Notification::error(text.clone()), cx),
@@ -298,7 +315,9 @@ impl Shell {
         match knot {
             Some(id) => self.fil.flip(*id, report),
             // Une suppression définitive laisse une trace, même sans retour possible.
-            None if !report.steps.is_empty() || (matches!(job, Job::Erase(_)) && report.errors.is_empty()) => {
+            None if !report.steps.is_empty()
+                || (matches!(job, Job::Erase(_) | Job::Purge(_)) && report.errors.is_empty()) =>
+            {
                 self.fil.record(job.label(), ops::now(), report.steps.clone());
             }
             None => {}
@@ -429,15 +448,39 @@ impl Shell {
     }
 
     fn erase(&mut self, paths: Vec<PathBuf>, why: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        self.ask_erase(&paths, why, Job::Erase(paths.clone()), window, cx);
+    }
+
+    /// Dans la corbeille, supprimer est toujours définitif. Rend faux ailleurs.
+    fn purge(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let browser = self.browser();
+        if browser.read(cx).place != Place::Bin {
+            return false;
+        }
+        let items = browser.read(cx).chosen_in_bin();
+        let origins: Vec<PathBuf> = items.iter().map(|(_, origin)| origin.clone()).collect();
+        self.ask_erase(&origins, "", Job::Purge(items), window, cx);
+        true
+    }
+
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.browser().read(cx).chosen_in_bin();
+        if items.is_empty() {
+            return window.push_notification(Notification::info("Choisis d’abord des éléments dans la corbeille."), cx);
+        }
+        self.run(Job::Restore(items), cx);
+    }
+
+    fn ask_erase(&mut self, names: &[PathBuf], why: &str, job: Job, window: &mut Window, cx: &mut Context<Self>) {
+        if names.is_empty() {
             return;
         }
-        let title = match paths.as_slice() {
+        let title = match names {
             [one] => format!("Supprimer « {} » pour toujours ?", folder_name(one)),
             many => format!("Supprimer {} éléments pour toujours ?", many.len()),
         };
         let text = format!("{why} Le fil ne pourra pas revenir en arrière.");
-        let run: Answer = Rc::new(move |this, _, cx| this.run(Job::Erase(paths.clone()), cx));
+        let run: Answer = Rc::new(move |this, _, cx| this.run(job.clone(), cx));
         self.ask(title, vec![text.trim().into()], vec![("Supprimer", run)], true, window, cx);
     }
 
@@ -544,7 +587,8 @@ impl Shell {
         let browser = self.browser();
         let here: Vec<_> = {
             let browser = browser.read(cx);
-            (0..browser.shown.len()).filter_map(|at| browser.at(at)).cloned().collect()
+            let entries = (0..browser.shown.len()).filter_map(|at| browser.at(at));
+            entries.filter(|entry| entry.origin.is_none()).cloned().collect()
         };
         let view = cx.new(|cx| PaletteView::new(text, &here, window, cx));
         cx.subscribe_in(&view, window, |this, _, chosen, window, cx| {
@@ -630,7 +674,10 @@ impl Shell {
         let run: Answer = Rc::new(|_, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let done = cx.background_spawn(async { win::empty_bin() }).await;
-                let _ = this.update_in(cx, |_, window, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    for browser in this.browsers() {
+                        browser.update(cx, |browser, cx| browser.settle(&[], window, cx));
+                    }
                     let note = match done {
                         Ok(()) => Notification::success("La corbeille est vide."),
                         Err(error) => Notification::error(format!("La corbeille n’a pas pu être vidée : {error}")),
@@ -647,7 +694,7 @@ impl Shell {
         if matches!(self.over, Some(Over::Look)) {
             return self.close_over(window, cx);
         }
-        if self.over.is_none() && !self.chosen(cx).is_empty() {
+        if self.over.is_none() && !self.browser().read(cx).chosen().is_empty() {
             self.over = Some(Over::Look);
             self.preview.update(cx, |preview, _| preview.large = true);
             self.update_preview(window, cx);
@@ -667,13 +714,15 @@ impl Shell {
         if !chosen {
             entries = (0..browser.shown.len()).filter_map(|at| browser.at(at)).cloned().collect();
         }
-        let folder = browser.folder().unwrap_or(Path::new("")).to_path_buf();
+        let nowhere = if browser.place == Place::Bin { "Corbeille" } else { "" };
+        let folder = browser.folder().unwrap_or(Path::new(nowhere)).to_path_buf();
         self.preview.update(cx, |preview, cx| preview.show(&folder, entries, chosen, window, cx));
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {
         let browser = self.browser();
-        let chosen = browser.read(cx).chosen().first().filter(|entry| entry.is_dir()).map(|entry| entry.path.clone());
+        let chosen = browser.read(cx).chosen();
+        let chosen = chosen.first().filter(|e| e.is_dir() && e.origin.is_none()).map(|e| e.path.clone());
         let Some(path) = chosen.or_else(|| self.here(cx)) else { return };
         Settings::change(cx, |settings| match settings.pins.iter().position(|pin| *pin == path) {
             Some(at) => drop(settings.pins.remove(at)),
@@ -732,8 +781,9 @@ impl Shell {
         });
         let strips: Vec<_> = strips.collect();
         let browser = self.browser();
-        let (focus, view) = (browser.read(cx).focus.clone(), browser.read(cx).view);
-        let (home, space) = (browser.read(cx).place == Place::Home, browser.read(cx).in_space());
+        let (view, space) = (browser.read(cx).view, browser.read(cx).in_space());
+        let settings = browser.read(cx).place == Place::Settings;
+        let home = settings || browser.read(cx).place == Place::Home;
         let views = [
             ("Liste", View::List, IconName::List, "Liste (Ctrl+1)"),
             ("Grille", View::Grid, IconName::LayoutGrid, "Grille (Ctrl+2)"),
@@ -782,8 +832,8 @@ impl Shell {
                             icon_button("volets", IconName::Columns2, "Un ou deux volets (F3)", two, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.split(window, cx))),
                         )
-                        // La vue Espace prend toute la largeur : pas d'aperçu à côté.
-                        .when(!space, |bar| {
+                        // La vue Espace et les paramètres prennent toute la largeur : pas d'aperçu à côté.
+                        .when(!space && !settings, |bar| {
                             bar.child(
                                 icon_button(
                                     "panneau",
@@ -804,16 +854,6 @@ impl Shell {
                                 cx,
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(true, window, cx))),
-                        )
-                        .child(
-                            Button::new("reglages")
-                                .icon(Icon::new(IconName::Settings2))
-                                .ghost()
-                                .small()
-                                .accessibility_label("Réglages")
-                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                                    menus::settings(menu, focus.clone(), cx)
-                                }),
                         ),
                 ),
         )
@@ -834,10 +874,27 @@ impl Shell {
             let current = at == *active;
             let browser = tab.read(cx);
             let dest = browser.folder().map(Path::to_path_buf);
+            let symbol = |icon, color| Icon::new(icon).size(px(16.)).flex_none().text_color(color).into_any_element();
+            let icon = match &browser.place {
+                Place::Home => symbol(IconName::House, p.fil),
+                Place::Bin => symbol(IconName::Trash, kind_color(Kind::App, cx)),
+                Place::Settings => symbol(IconName::Settings, p.accent),
+                Place::Folder(path) if path.parent().is_none() => {
+                    icones::draw(icones::DRIVE, 16., cx).into_any_element()
+                }
+                Place::Folder(path) => match cx.global::<Lieux>().folders.iter().find(|(_, known)| known == path) {
+                    Some((name, _)) => {
+                        let (icon, color) = views::known_icon(name, cx);
+                        symbol(icon, color)
+                    }
+                    None => icones::draw(icones::FOLDER, 16., cx).into_any_element(),
+                },
+            };
             div()
                 .id(("onglet", pane * 1000 + at))
+                .relative()
                 .h(px(32.))
-                .min_w(px(60.))
+                .min_w(px(68.))
                 .max_w(px(190.))
                 .flex_shrink(1.)
                 .pl_3()
@@ -849,10 +906,11 @@ impl Shell {
                 .text_color(if current { p.ink } else { p.ink2 })
                 .when(current, |tab| tab.bg(p.surface))
                 .when(!current, |tab| tab.hover(|style| style.bg(p.surface.opacity(0.5))))
-                .when(current && pane == self.pane, |tab| {
-                    // Le volet qui reçoit le clavier porte le point du fil.
-                    tab.child(div().size(px(7.)).flex_none().rounded_full().bg(p.fil))
+                .when(current && pane == self.pane && self.panes.len() > 1, |tab| {
+                    // Avec deux volets, celui qui reçoit le clavier porte le point du fil.
+                    tab.child(div().absolute().left(px(3.)).size(px(7.)).rounded_full().bg(p.fil))
                 })
+                .child(icon)
                 .child(div().flex_1().min_w_0().truncate().child(browser.place.title()))
                 .child(
                     icon_button(("fermer", pane * 1000 + at), IconName::X, "Fermer (Ctrl+W)", false, cx)
@@ -972,7 +1030,9 @@ impl Shell {
                     this.browser().update(cx, |browser, cx| browser.go(Place::Home, window, cx));
                 })),
         );
-        let map = !home && self.browser().read(cx).view == View::Map;
+        let bin = self.browser().read(cx).place == Place::Bin;
+        let settings = self.browser().read(cx).place == Place::Settings;
+        let map = self.here(cx).is_some() && self.browser().read(cx).view == View::Map;
         let tool = |id: &'static str, icon: IconName, color: Kind, on: bool, cx: &App| {
             div()
                 .id(id)
@@ -997,6 +1057,26 @@ impl Shell {
             .child(
                 tool("Faire le ménage", IconName::Sparkles, Kind::Folder, false, cx)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Clean), cx)),
+            )
+            .child(
+                div()
+                    .id("menu-corbeille")
+                    .child(
+                        tool("Corbeille", IconName::Trash, Kind::App, bin, cx)
+                            .drag_over::<Dragged>(move |style, _, _, _| style.bg(p.fil.opacity(0.25)))
+                            .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
+                                cx.stop_propagation();
+                                this.trash(dragged.paths(), window, cx);
+                            }))
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowBin), cx)),
+                    )
+                    .context_menu(|menu, _, _| {
+                        menu.item(
+                            PopupMenuItem::new("Vider la corbeille…")
+                                .icon(Icon::new(IconName::Trash))
+                                .on_click(|_, window, cx| window.dispatch_action(Box::new(EmptyBin), cx)),
+                        )
+                    }),
             );
         if !pins.is_empty() {
             list = list.child(heading("Épinglés"));
@@ -1029,7 +1109,13 @@ impl Shell {
             let row = row(("disque", i).into(), drive.path, icon, name, cx);
             list = list.child(row.relative().h(px(38.)).child(bar));
         }
-        div().w(SIDE).flex_none().h_full().child(list)
+        div().w(SIDE).flex_none().h_full().flex().flex_col().child(div().flex_1().min_h_0().child(list)).child(
+            tool("Paramètres", IconName::Settings, Kind::Document, settings, cx)
+                .flex_none()
+                .mt_1()
+                .text_size(px(13.))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(Preferences), cx)),
+        )
     }
 
     /// L'étagère : des fichiers gardés sous la main d'un dossier à l'autre.
@@ -1200,7 +1286,9 @@ impl Shell {
 
     /// Le volet de droite : le fil des actions, ou l'aperçu là où il y a la place.
     fn has_panel(&self, cx: &App) -> bool {
-        Settings::get(cx).panel && (self.history || !self.browser().read(cx).in_space())
+        let browser = self.browser();
+        let browser = browser.read(cx);
+        Settings::get(cx).panel && (self.history || !browser.in_space() && browser.place != Place::Settings)
     }
 
     fn history(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1439,8 +1527,22 @@ impl Render for Shell {
                 let text: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
                 cx.write_to_clipboard(ClipboardItem::new_string(text.join("\r\n")));
             };
-            Trash => |this, window, cx| this.trash(this.chosen(cx), window, cx);
-            Erase => |this, window, cx| this.erase(this.chosen(cx), "", window, cx);
+            Trash => |this, window, cx| {
+                if !this.purge(window, cx) {
+                    this.trash(this.chosen(cx), window, cx)
+                }
+            };
+            Erase => |this, window, cx| {
+                if !this.purge(window, cx) {
+                    this.erase(this.chosen(cx), "", window, cx)
+                }
+            };
+            Restore => |this, window, cx| this.restore(window, cx);
+            EmptyBin => |this, window, cx| this.empty_bin(window, cx);
+            ShowBin => |this, window, cx| this.browser().update(cx, |browser, cx| {
+                browser.go(Place::Bin, window, cx);
+                browser.focus.focus(window, cx);
+            });
             NewFolder => |this, _, cx| this.create(false, cx);
             NewFile => |this, _, cx| this.create(true, cx);
             Undo => |this, window, cx| {
@@ -1480,12 +1582,30 @@ impl Render for Shell {
                 let edit = |s: &mut Settings| (s.sizes, s.performance) = (!s.sizes || s.performance, false);
                 this.change_settings(edit, window, cx)
             };
+            Preferences => |this, window, cx| this.open_settings(window, cx);
             FirstRun => |this, window, cx| this.first_steps(window, cx);
-            ToggleWinE => |_, window, cx| {
+            ToggleWinE => |this, window, cx| {
                 let on = !win::has_win_e();
                 let note = match win::set_win_e(on) {
-                    Ok(()) if on => Notification::success("Win+E ouvre maintenant Ariane."),
-                    Ok(()) => Notification::success("Win+E ouvre de nouveau l’Explorateur de Windows."),
+                    Ok(true) => {
+                        let title = "Relancer l’Explorateur maintenant ?".into();
+                        let lines = vec![
+                            "Win+E changera après ce redémarrage, ou à ta prochaine ouverture de session.".into(),
+                            "La barre des tâches disparaît quelques secondes. Les dossiers ouverts dans l’Explorateur \
+                             se ferment et ses copies en cours s’arrêtent."
+                                .into(),
+                        ];
+                        let run: Answer = Rc::new(|_, window, cx| {
+                            if let Err(error) = win::restart_explorer() {
+                                let text = format!("L’Explorateur n’a pas pu être relancé : {error}");
+                                window.push_notification(Notification::error(text), cx);
+                            }
+                        });
+                        this.ask(title, lines, vec![("Relancer", run)], false, window, cx);
+                        return;
+                    }
+                    Ok(false) if on => Notification::success("Win+E ouvre maintenant Ariane."),
+                    Ok(false) => Notification::success("Win+E ouvre de nouveau l’Explorateur de Windows."),
                     Err(error) => Notification::error(format!("Win+E n’a pas pu être changé : {error}")),
                 };
                 window.push_notification(note, cx);

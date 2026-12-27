@@ -10,6 +10,7 @@ mod icones;
 mod images;
 mod menus;
 mod palette;
+mod parametres;
 mod premiers_pas;
 mod preview;
 mod reglages;
@@ -98,6 +99,9 @@ commands! {
     ColumnsView, "Vue en colonnes", "ctrl-3", false;
     MapView, "Analyser l’espace", "ctrl-4", false;
     Clean, "Faire le ménage", "ctrl-m", false;
+    ShowBin, "Ouvrir la corbeille", "", false;
+    Restore, "Restaurer", "", false;
+    EmptyBin, "Vider la corbeille", "", false;
     Preview, "Volet d’aperçu", "alt-p", false;
     ToggleHidden, "Afficher les éléments cachés", "ctrl-h", false;
     Refresh, "Relire le dossier", "f5", false;
@@ -107,6 +111,7 @@ commands! {
     Properties, "Propriétés", "alt-enter", true;
     SystemMenu, "Menu de Windows", "", true;
     Terminal, "Ouvrir un terminal ici", "", false;
+    Preferences, "Paramètres", "ctrl-,", false;
     ToggleSizes, "Mesurer les dossiers tout seul", "", false;
     ToggleWinE, "Ouvrir Ariane avec Win+E, à la place de l’Explorateur", "", false;
     FirstRun, "Revoir les premiers pas", "", false;
@@ -171,8 +176,8 @@ fn bind_keys(cx: &mut App) {
         more.iter().map(|(keys, action, in_list)| bind(keys, action.boxed_clone(), *in_list, cx)).collect();
     for command in COMMANDS.iter().filter(|command| !command.keys.is_empty()) {
         bindings.push(bind(command.keys, (command.action)(), command.in_list, cx));
-        // Le même chiffre sur le pavé numérique.
-        if command.keys.ends_with(|c: char| c.is_ascii_digit()) && command.keys.starts_with("ctrl") {
+        // Le même chiffre sur le pavé numérique, et la virgule là où elle est écrite.
+        if command.keys.ends_with(|c: char| c.is_ascii_digit() || c == ',') && command.keys.starts_with("ctrl") {
             bindings.push(KeyBinding::load(command.keys, (command.action)(), None, false, None, cx).unwrap());
         }
     }
@@ -180,6 +185,16 @@ fn bind_keys(cx: &mut App) {
 }
 
 fn main() {
+    // Lancés par Windows et par l'installateur, sans fenêtre.
+    let quiet = match std::env::args().nth(1).as_deref() {
+        Some("--win-e") => Some(win::serve_win_e()),
+        Some("--win-e-on") => Some(win::set_win_e(true).map(drop)),
+        Some("--win-e-off") => Some(if win::has_win_e() { win::set_win_e(false).map(drop) } else { Ok(()) }),
+        _ => None,
+    };
+    if let Some(done) = quiet {
+        std::process::exit(done.is_err().into());
+    }
     // « ariane chemin » ouvre ce dossier, ou montre ce fichier dans le sien.
     let asked: Vec<PathBuf> = std::env::args_os()
         .skip(1)

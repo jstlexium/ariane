@@ -7,12 +7,15 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use rayon::prelude::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
@@ -21,7 +24,11 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::RestartManager::*;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_TERMINATE,
+    TerminateProcess,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -287,12 +294,89 @@ pub fn restore(in_bin: &Path, to: &Path) -> io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     move_file(in_bin, to)?;
-    // `$Rxxxx` contient les données, `$Ixxxx` la fiche de la corbeille, devenue inutile.
-    let name = in_bin.file_name().unwrap_or_default().to_string_lossy();
-    if let Some(rest) = name.strip_prefix("$R") {
-        let _ = std::fs::remove_file(in_bin.with_file_name(format!("$I{rest}")));
-    }
+    forget_sheet(in_bin);
     Ok(())
+}
+
+/// `$Rxxxx` contient les données, `$Ixxxx` la fiche de la corbeille.
+fn sheet(in_bin: &Path) -> Option<PathBuf> {
+    let name = in_bin.file_name()?.to_string_lossy();
+    Some(in_bin.with_file_name(format!("$I{}", name.strip_prefix("$R")?)))
+}
+
+/// Retire la fiche d'un élément qui n'est plus dans la corbeille.
+pub fn forget_sheet(in_bin: &Path) {
+    if let Some(sheet) = sheet(in_bin) {
+        let _ = std::fs::remove_file(sheet);
+    }
+}
+
+/// Un élément de la corbeille, tel que sa fiche le décrit.
+#[derive(Debug, PartialEq)]
+pub struct Binned {
+    pub in_bin: PathBuf,
+    /// Où il était avant d'être supprimé.
+    pub origin: PathBuf,
+    pub size: u64,
+    pub deleted: std::time::SystemTime,
+}
+
+/// Contenu de la corbeille de l'utilisateur, tous disques réunis. Les fiches sont lues directement :
+/// passer par le shell prend plusieurs secondes pour quelques milliers d'éléments.
+pub fn binned() -> io::Result<Vec<Binned>> {
+    let user = user_sid()?;
+    let bins = ('A'..='Z').map(|letter| PathBuf::from(format!("{letter}:\\"))).filter(|root| has_bin(root));
+    let mut sheets = Vec::new();
+    for bin in bins.map(|root| root.join("$Recycle.Bin").join(&user)) {
+        match std::fs::read_dir(bin) {
+            Ok(items) => sheets.extend(items.flatten().map(|item| item.path())),
+            // Rien n'a encore été supprimé sur ce disque.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let read = |sheet: PathBuf| {
+        let name = sheet.file_name()?.to_string_lossy().into_owned();
+        let in_bin = sheet.with_file_name(format!("$R{}", name.strip_prefix("$I")?));
+        let (origin, size, deleted) = read_sheet(&std::fs::read(&sheet).ok()?)?;
+        Some(Binned { in_bin, origin, size, deleted })
+    };
+    Ok(sheets.into_par_iter().filter_map(read).collect())
+}
+
+/// Identifiant de l'utilisateur : le nom de son dossier dans la corbeille de chaque disque.
+fn user_sid() -> io::Result<String> {
+    // Des `u64` pour l'alignement ; un identifiant fait au plus 68 octets.
+    let mut buffer = [0u64; 32];
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(io_error)?;
+        let (size, mut used) = (size_of_val(&buffer) as u32, 0);
+        let read = GetTokenInformation(token, TokenUser, Some(buffer.as_mut_ptr().cast()), size, &mut used);
+        let _ = CloseHandle(token);
+        read.map_err(io_error)?;
+        let mut raw = PWSTR::null();
+        ConvertSidToStringSidW((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut raw).map_err(io_error)?;
+        let sid = String::from_utf16_lossy(raw.as_wide());
+        LocalFree(Some(HLOCAL(raw.0.cast())));
+        Ok(sid)
+    }
+}
+
+/// Fiche `$I` : version, taille, date, puis le chemin d'origine, précédé de sa longueur depuis Windows 10.
+fn read_sheet(bytes: &[u8]) -> Option<(PathBuf, u64, std::time::SystemTime)> {
+    let number = |at: usize| Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
+    let path = bytes.get(if number(0)? >= 2 { 28 } else { 24 }..)?;
+    let units: Vec<u16> = path.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    let origin = PathBuf::from(std::ffi::OsString::from_wide(&units[..end]));
+    origin.is_absolute().then_some((origin, number(8)?, from_filetime(number(16)?)))
+}
+
+/// Temps Windows : dixièmes de microseconde depuis 1601.
+fn from_filetime(ticks: u64) -> std::time::SystemTime {
+    let since = ticks.saturating_sub(116_444_736_000_000_000).saturating_mul(100);
+    std::time::UNIX_EPOCH + std::time::Duration::from_nanos(since)
 }
 
 // ---- Énumérer ----
@@ -358,11 +442,7 @@ pub fn list(dir: &Path, mut each: impl FnMut(Listed)) -> io::Result<()> {
                     hidden: attributes.contains(FILE_ATTRIBUTE_HIDDEN),
                     size,
                     used: if (attributes & partial).0 != 0 { size.min(info.AllocationSize as u64) } else { size },
-                    // Temps Windows : dixièmes de microseconde depuis 1601.
-                    modified: std::time::UNIX_EPOCH
-                        + std::time::Duration::from_nanos(
-                            (info.LastWriteTime as u64).saturating_sub(116_444_736_000_000_000).saturating_mul(100),
-                        ),
+                    modified: from_filetime(info.LastWriteTime as u64),
                 });
             }
             match info.NextEntryOffset {
@@ -510,56 +590,141 @@ pub fn terminal(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Ce que Windows lance pour `Win+E`, pour cet utilisateur seulement. Sans cette clé, c'est l'Explorateur.
-const WIN_E: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
+/// Windows 11 récent n'écoute plus la clé qui choisissait le programme de `Win+E`. L'Explorateur
+/// lâche donc le raccourci (`DisabledHotkeys`), et un petit processus d'Ariane, lancé avec la
+/// session, le réserve à sa place. Il n'écoute pas le clavier : Windows ne lui signale que `Win+E`.
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+/// La clé d'Ariane 0.2.0, à retirer.
+const OLD_WIN_E: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
+/// Titre de la fenêtre invisible du processus ; `installer\ariane.iss` s'en sert aussi pour le fermer.
+const WIN_E_TITLE: PCWSTR = w!("Ariane Win+E");
 
-fn win_e_command() -> io::Result<Vec<u16>> {
-    Ok(text(&format!("\"{}\"", std::env::current_exe()?.display())))
-}
-
-/// `Win+E` ouvre-t-il cet exécutable ?
-pub fn has_win_e() -> bool {
-    let (key, mut found) = (text(&format!(r"{WIN_E}\command")), [0u16; 1024]);
+fn user_value(key: &str, name: &str) -> Option<String> {
+    let (key, name, mut found) = (text(key), text(name), [0u16; 1024]);
     let mut size = size_of_val(&found) as u32;
     let read = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             PCWSTR(key.as_ptr()),
-            None,
+            PCWSTR(name.as_ptr()),
             RRF_RT_REG_SZ,
             None,
             Some(found.as_mut_ptr().cast()),
             Some(&mut size),
         )
     };
-    read.is_ok() && win_e_command().is_ok_and(|ours| from_wide(&ours) == from_wide(&found))
+    read.is_ok().then(|| from_wide(&found))
+}
+
+/// Écrit la valeur, ou l'efface si elle est vide.
+fn set_user_value(key: &str, name: &str, value: &str) -> io::Result<()> {
+    let (key, name, data) = (text(key), text(name), text(value));
+    let (key, name) = (PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+    let done = unsafe {
+        if value.is_empty() {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name)
+        } else {
+            let bytes = size_of_val(data.as_slice()) as u32;
+            RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(data.as_ptr().cast()), bytes)
+        }
+    };
+    if done == ERROR_FILE_NOT_FOUND { Ok(()) } else { done.ok().map_err(io_error) }
+}
+
+fn win_e_command() -> io::Result<String> {
+    Ok(format!("\"{}\" --win-e", std::env::current_exe()?.display()))
+}
+
+/// Les raccourcis que l'Explorateur laisse, avec ou sans `E`. Ceux de l'utilisateur restent.
+fn released_keys(before: &str, on: bool) -> String {
+    let others = before.chars().filter(|c| !c.eq_ignore_ascii_case(&'E'));
+    others.chain(on.then_some('E')).collect()
+}
+
+/// `Win+E` ouvre-t-il cet exécutable ?
+pub fn has_win_e() -> bool {
+    win_e_command().is_ok_and(|ours| user_value(RUN, "Ariane").as_ref() == Some(&ours))
 }
 
 /// Donne `Win+E` à cet exécutable, ou le rend à l'Explorateur.
-pub fn set_win_e(on: bool) -> io::Result<()> {
-    if !on {
-        let key = text(WIN_E);
-        return unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) }.ok().map_err(io_error);
+/// Répond `true` si l'Explorateur doit être relancé pour que le changement prenne effet.
+pub fn set_win_e(on: bool) -> io::Result<bool> {
+    let command = win_e_command()?;
+    if user_value(&format!(r"{OLD_WIN_E}\command"), "").is_some_and(|old| command == format!("{old} --win-e")) {
+        let key = text(OLD_WIN_E);
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) }.ok().map_err(io_error)?;
     }
-    let key = text(&format!(r"{WIN_E}\command"));
-    // « DelegateExecute » vide masque celui de Windows, qui passerait avant la commande.
-    for (name, value) in [("DelegateExecute", text("")), ("", win_e_command()?)] {
-        let name = text(name);
-        let bytes = size_of_val(value.as_slice()) as u32;
-        unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                PCWSTR(key.as_ptr()),
-                PCWSTR(name.as_ptr()),
-                REG_SZ.0,
-                Some(value.as_ptr().cast()),
-                bytes,
-            )
+    let released = released_keys(&user_value(ADVANCED, "DisabledHotkeys").unwrap_or_default(), on);
+    set_user_value(ADVANCED, "DisabledHotkeys", &released)?;
+    set_user_value(RUN, "Ariane", if on { &command } else { "" })?;
+    unsafe {
+        if let Ok(window) = FindWindowW(w!("STATIC"), WIN_E_TITLE) {
+            PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(io_error)?;
         }
-        .ok()
-        .map_err(io_error)?;
+    }
+    // L'ancien processus met un instant à partir ; après, seul l'Explorateur peut encore tenir la touche.
+    let free = (0..10).any(|_| {
+        let free = reserve_win_e(None);
+        if free {
+            _ = unsafe { UnregisterHotKey(None, 1) };
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        free
+    });
+    if on {
+        std::process::Command::new(std::env::current_exe()?).arg("--win-e").spawn()?;
+    }
+    Ok(free != on)
+}
+
+fn reserve_win_e(window: Option<HWND>) -> bool {
+    unsafe { RegisterHotKey(window, 1, MOD_WIN | MOD_NOREPEAT, u32::from(b'E')) }.is_ok()
+}
+
+/// Le processus de `Win+E` : attend la touche et ouvre Ariane, jusqu'à ce qu'on ferme sa fenêtre invisible.
+pub fn serve_win_e() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    unsafe {
+        if !has_win_e() || FindWindowW(w!("STATIC"), WIN_E_TITLE).is_ok() {
+            return Ok(());
+        }
+        let style = WINDOW_EX_STYLE::default();
+        let window = CreateWindowExW(style, w!("STATIC"), WIN_E_TITLE, WS_POPUP, 0, 0, 0, 0, None, None, None, None)
+            .map_err(io_error)?;
+        // Tant que l'Explorateur n'a pas été relancé, il garde la touche : on réessaie.
+        if !reserve_win_e(Some(window)) {
+            SetTimer(Some(window), 1, 2000, None);
+        }
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 && message.message != WM_CLOSE {
+            match message.message {
+                WM_HOTKEY => {
+                    if let Ok(child) = std::process::Command::new(&exe).spawn() {
+                        // Sans cela, la fenêtre s'ouvrirait derrière celle en cours.
+                        _ = AllowSetForegroundWindow(child.id());
+                    }
+                }
+                WM_TIMER if reserve_win_e(Some(window)) => _ = KillTimer(Some(window), 1),
+                _ => _ = DispatchMessageW(&message),
+            }
+        }
     }
     Ok(())
+}
+
+/// Relance le Bureau et la barre des tâches ; les dossiers ouverts dans l'Explorateur se ferment.
+pub fn restart_explorer() -> io::Result<()> {
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut id));
+        let process = OpenProcess(PROCESS_TERMINATE, false, id).map_err(io_error)?;
+        // Windows le relance seul quand il ne s'est pas fermé normalement.
+        let ended = TerminateProcess(process, u32::MAX).map_err(io_error);
+        _ = CloseHandle(process);
+        ended
+    }
 }
 
 /// Applications qui tiennent ce fichier ouvert.
@@ -895,16 +1060,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn releasing_win_e_keeps_the_other_shortcuts() {
+        assert_eq!(released_keys("", true), "E");
+        assert_eq!(released_keys("RE", true), "RE");
+        assert_eq!(released_keys("ReX", false), "RX");
+        assert_eq!(released_keys("E", false), "");
+    }
+
+    #[test]
     fn bin_round_trip_restores_the_same_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("été 2026.txt");
         std::fs::write(&path, "contenu").unwrap();
         let in_bin = trash(&path).unwrap();
         assert!(!path.exists() && in_bin.exists());
+        let listed = binned().unwrap().into_iter().find(|one| one.in_bin == in_bin).unwrap();
+        assert_eq!((listed.origin, listed.size), (path.clone(), 7));
+        assert!(listed.deleted.elapsed().unwrap().as_secs() < 60);
         restore(&in_bin, &path).unwrap();
+        assert!(!binned().unwrap().iter().any(|one| one.in_bin == in_bin));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "contenu");
         assert!(!in_bin.exists());
         assert!(trash(&dir.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn both_kinds_of_bin_sheets_are_read() {
+        let sheet = |version: u64, length: &[u8]| {
+            let path: Vec<u8> = r"C:\été\a.txt".encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes).collect();
+            let head = [version, 42, 116_444_736_010_000_000].map(u64::to_le_bytes).concat();
+            [head.as_slice(), length, &path].concat()
+        };
+        let wanted = (r"C:\été\a.txt".into(), 42, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1));
+        assert_eq!(read_sheet(&sheet(1, &[])).unwrap(), wanted);
+        assert_eq!(read_sheet(&sheet(2, &[13, 0, 0, 0])).unwrap(), wanted);
+        assert!(read_sheet(b"court").is_none());
     }
 
     #[test]

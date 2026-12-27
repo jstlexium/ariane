@@ -1,4 +1,4 @@
-//! Menus du clic droit et des réglages.
+//! Menus du clic droit.
 
 use ariane_core::win;
 use gpui_kit::assets::IconName;
@@ -6,8 +6,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
 use crate::browser::{Browser, Place};
-use crate::reglages::Settings;
-use crate::theme::{Mode, palette};
+use crate::theme::palette;
 use crate::*;
 
 /// Une ligne de menu, avec son raccourci tel qu'il est écrit sur le clavier.
@@ -43,7 +42,7 @@ pub fn files(menu: PopupMenu, browser: &Entity<Browser>, _: &mut Window, cx: &mu
     let focus = browser.focus.clone();
     let item = |label, icon, action: Box<dyn Action>| item(label, icon, action, &focus);
     let menu = menu.min_w(px(270.));
-    if browser.place == Place::Home {
+    if matches!(browser.place, Place::Home | Place::Settings) {
         return menu.item(item("Nouvel onglet", IconName::Plus, Box::new(NewTab))).item(item(
             "Aller à, ou faire…",
             IconName::Search,
@@ -51,6 +50,19 @@ pub fn files(menu: PopupMenu, browser: &Entity<Browser>, _: &mut Window, cx: &mu
         ));
     }
     let chosen = browser.chosen();
+    if browser.place == Place::Bin {
+        if chosen.is_empty() {
+            return menu
+                .item(item("Vider la corbeille", IconName::Trash, Box::new(EmptyBin)))
+                .item(item("Annuler la dernière action", IconName::Undo2, Box::new(Undo)))
+                .item(item("Relire le dossier", IconName::RefreshCw, Box::new(Refresh)));
+        }
+        return menu
+            .item(item("Restaurer", IconName::Undo2, Box::new(Restore)))
+            .item(item("Aperçu en grand", IconName::Eye, Box::new(Look)))
+            .separator()
+            .item(item("Supprimer définitivement", IconName::X, Box::new(Erase)));
+    }
     let can_paste = win::clipboard_get().is_some();
     if chosen.is_empty() {
         return menu
@@ -64,6 +76,7 @@ pub fn files(menu: PopupMenu, browser: &Entity<Browser>, _: &mut Window, cx: &mu
             .item(item("Mesurer les dossiers", IconName::Ruler, Box::new(Measure)))
             .item(item("Chercher les doublons ici", IconName::Copy, Box::new(Duplicates)))
             .item(item("Faire le ménage", IconName::Sparkles, Box::new(Clean)))
+            .item(item("Vider la corbeille", IconName::Trash, Box::new(EmptyBin)))
             .separator()
             .item(item("Copier le chemin", IconName::Link, Box::new(CopyPath)))
             .item(item("Épingler ou détacher", IconName::Pin, Box::new(Pin)))
@@ -94,25 +107,4 @@ pub fn files(menu: PopupMenu, browser: &Entity<Browser>, _: &mut Window, cx: &mu
         .separator()
         .item(item("Propriétés", IconName::Info, Box::new(Properties)))
         .item(item("Menu de Windows", IconName::Ellipsis, Box::new(SystemMenu)))
-}
-
-pub fn settings(menu: PopupMenu, focus: FocusHandle, cx: &mut App) -> PopupMenu {
-    let settings = Settings::get(cx).clone();
-    menu.action_context(focus)
-        .menu_with_check("Afficher les éléments cachés", settings.hidden, Box::new(ToggleHidden))
-        .menu_with_check(
-            "Mesurer les dossiers tout seul",
-            settings.sizes && !settings.performance,
-            Box::new(ToggleSizes),
-        )
-        .menu_with_check("Vérifier chaque copie", settings.verify, Box::new(ToggleVerify))
-        .menu_with_check("Ouvrir Ariane avec Win+E", win::has_win_e(), Box::new(ToggleWinE))
-        .menu_with_check("Mode performance", settings.performance, Box::new(TogglePerformance))
-        .separator()
-        .menu_with_check("Couleurs de Windows", settings.theme == Mode::System, Box::new(ThemeSystem))
-        .menu_with_check("Couleurs claires", settings.theme == Mode::Light, Box::new(ThemeLight))
-        .menu_with_check("Couleurs sombres", settings.theme == Mode::Dark, Box::new(ThemeDark))
-        .separator()
-        .menu("Revoir les premiers pas", Box::new(FirstRun))
-        .menu("Toutes les commandes", Box::new(Palette))
 }

@@ -30,8 +30,10 @@ revenir en arrière.
 Il faut Windows 10 (2004 ou plus récent) ou Windows 11, en 64 bits. Aucun droit administrateur n'est demandé.
 
 Au premier lancement, quelques étapes règlent l'essentiel. Elles proposent d'ouvrir Ariane avec `Win+E` à la
-place de l'Explorateur de Windows. Ce choix se change ensuite dans le menu des réglages, et le désactiver rend
-`Win+E` à l'Explorateur. Si tu utilises l'exécutable seul, désactive-le avant de le déplacer ou de le supprimer.
+place de l'Explorateur de Windows. Ce choix se change ensuite dans les paramètres, et le désactiver rend
+`Win+E` à l'Explorateur. Le changement demande de relancer l'Explorateur ou de rouvrir la session. Tant qu'il est
+actif, un petit processus d'Ariane démarre avec Windows et attend ce raccourci, sans écouter le clavier. Si tu
+utilises l'exécutable seul, désactive-le avant de le déplacer ou de le supprimer.
 
 ![Les premiers pas : choisir d'ouvrir Ariane avec Win+E](assets/captures/premiers-pas.png)
 
@@ -61,6 +63,11 @@ premières sont cochées d'avance. Tout va à la corbeille, donc tout peut reven
 
 ![Le ménage : des familles à cocher, avec la place qu'elles prennent](assets/captures/menage.png)
 
+**La corbeille.** Dans la barre de gauche : tous les disques réunis, avec le nom, le dossier d'origine et la date
+de suppression de chaque élément. On y filtre, trie et regarde un fichier sans le sortir. « Restaurer » le remet à
+sa place, à côté si elle est reprise, et `Ctrl+Z` défait la restauration. `Suppr` y efface pour de bon, après une
+question. « Vider la corbeille » est aussi dans `Ctrl+K` et au clic droit.
+
 **Trouver.** `Ctrl+K` va à un dossier, à un fichier ou lance une commande, avec les dossiers fréquents en
 premier. Taper des lettres dans un dossier le filtre, puis cherche dans les sous-dossiers :
 
@@ -77,7 +84,7 @@ toujours signalé : garder les deux, remplacer ou ignorer. L'ancien va à la cor
 n'en a pas, Ariane prévient qu'il sera effacé. En option, chaque
 copie est relue et comparée.
 
-**Pour les petits PC.** Le mode performance (menu des réglages, ou `Ctrl+K` puis « performance ») coupe les
+**Pour les petits PC.** Le mode performance (dans les paramètres, `Ctrl+,`, ou `Ctrl+K` puis « performance ») coupe les
 animations, la transparence, les étoiles et les planètes, et ne mesure plus les dossiers tout seul. « Analyser
 l'espace » garde l'arborescence et la carte.
 

@@ -114,14 +114,6 @@ impl FirstSteps {
     fn look(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let settings = Settings::get(cx).clone();
-        let choice = |id: &'static str, icon: IconName, mode: Mode, action: fn() -> Box<dyn Action>| {
-            segment(id, icon, Some(id), settings.theme == mode, p)
-                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-        };
-        let colors = segments(p)
-            .child(choice("Windows", IconName::Monitor, Mode::System, || Box::new(ThemeSystem)))
-            .child(choice("Clair", IconName::Sun, Mode::Light, || Box::new(ThemeLight)))
-            .child(choice("Sombre", IconName::Moon, Mode::Dark, || Box::new(ThemeDark)));
         let light = Switch::new("performance")
             .checked(settings.performance)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePerformance), cx));
@@ -134,7 +126,7 @@ impl FirstSteps {
                 icon(IconName::Palette),
                 "Couleurs",
                 "Celles de Windows, ou les tiennes.",
-                colors.into_any_element(),
+                colors(settings.theme, p).into_any_element(),
                 p,
             ))
             .child(line(
@@ -227,8 +219,19 @@ impl FirstSteps {
     }
 }
 
+/// Le choix des couleurs, commun aux premiers pas et aux paramètres.
+pub fn colors(now: Mode, p: theme::Palette) -> Div {
+    let choice = |id: &'static str, icon: IconName, mode: Mode, action: fn() -> Box<dyn Action>| {
+        segment(id, icon, Some(id), now == mode, p).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+    };
+    segments(p)
+        .child(choice("Windows", IconName::Monitor, Mode::System, || Box::new(ThemeSystem)))
+        .child(choice("Clair", IconName::Sun, Mode::Light, || Box::new(ThemeLight)))
+        .child(choice("Sombre", IconName::Moon, Mode::Dark, || Box::new(ThemeDark)))
+}
+
 /// Une ligne : une icône, un titre et son explication, et de quoi agir à droite.
-fn line(icon: AnyElement, title: &'static str, text: &'static str, act: AnyElement, p: theme::Palette) -> Div {
+pub fn line(icon: AnyElement, title: &'static str, text: &'static str, act: AnyElement, p: theme::Palette) -> Div {
     div()
         .w_full()
         .py_2()

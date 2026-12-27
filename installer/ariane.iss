@@ -2,7 +2,7 @@
 ; Compiler après `cargo build --release` et la copie de l'exécutable dans dist :
 ;   ISCC installer\ariane.iss
 
-#define Version "0.2.0"
+#define Version "0.3.0"
 #define WinE "Software\Classes\CLSID\{{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow"
 #define WinECode StringChange(WinE, "{{", "{")
 
@@ -34,7 +34,7 @@ Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Créer un raccourci sur le Bureau"; GroupDescription: "Raccourcis :"
-Name: "wine"; Description: "Ouvrir Ariane avec Win+E, à la place de l'Explorateur"; GroupDescription: "Raccourcis :"; Flags: unchecked
+Name: "wine"; Description: "Ouvrir Ariane avec Win+E, à la place de l'Explorateur (dès la prochaine ouverture de session)"; GroupDescription: "Raccourcis :"; Flags: unchecked
 
 [Files]
 Source: "..\dist\Ariane.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -43,16 +43,31 @@ Source: "..\dist\Ariane.exe"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\Ariane"; Filename: "{app}\Ariane.exe"
 Name: "{userdesktop}\Ariane"; Filename: "{app}\Ariane.exe"; Tasks: desktopicon
 
-; La même clé que le réglage « Ouvrir Ariane avec Win+E » (core\src\win.rs).
-[Registry]
-Root: HKCU; Subkey: "{#WinE}\command"; ValueType: string; ValueName: "DelegateExecute"; ValueData: ""; Tasks: wine
-Root: HKCU; Subkey: "{#WinE}\command"; ValueType: string; ValueData: """{app}\Ariane.exe"""; Tasks: wine
-
+; Le réglage « Ouvrir Ariane avec Win+E » est écrit par Ariane (core\src\win.rs).
+; La deuxième ligne relance son petit processus après une mise à jour, seulement si le réglage est actif.
 [Run]
+Filename: "{app}\Ariane.exe"; Parameters: "--win-e-on"; Tasks: wine
+Filename: "{app}\Ariane.exe"; Parameters: "--win-e"; Flags: nowait
 Filename: "{app}\Ariane.exe"; Description: "Lancer Ariane"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+Filename: "{app}\Ariane.exe"; Parameters: "--win-e-off"; RunOnceId: "WinE"
+
 [Code]
-// Win+E ne doit pas rester sur un programme parti, mais celui d'un autre explorateur ne se touche pas.
+// Le processus de Win+E tient Ariane.exe ouvert : le fermer avant de remplacer le fichier.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Window: HWND;
+begin
+  Window := FindWindowByWindowName('Ariane Win+E');
+  if Window <> 0 then begin
+    PostMessage(Window, 16, 0, 0); // WM_CLOSE
+    Sleep(1000);
+  end;
+  Result := '';
+end;
+
+// La clé d'Ariane 0.2.0 : Win+E ne doit pas rester sur un programme parti, mais celui d'un autre explorateur ne se touche pas.
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Command: String;

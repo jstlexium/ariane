@@ -9,11 +9,12 @@ use ariane_core::entree::{Entry, Kind, SortKey, human_date, human_size};
 use ariane_core::git::Change;
 use ariane_core::tailles::Rect;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -186,12 +187,13 @@ impl Render for Browser {
         let here = self.folder().map(Path::to_path_buf);
         let body = match (&self.place, self.view) {
             (Place::Home, _) => self.home(cx),
+            (Place::Settings, _) => self.settings_page(cx),
             _ if self.error.is_some() => self.message(IconName::FolderX, self.error.clone().unwrap(), cx),
             _ if self.in_space() => self.space_view(cx),
             _ if self.loading => div().size_full().into_any_element(),
             _ if self.shown.is_empty() && self.search.as_ref().is_none_or(|s| !s.running) => self.empty(cx),
             (_, View::Grid) => self.grid(cx),
-            (_, View::Columns) if self.search.is_none() => self.columns_view(cx),
+            (Place::Folder(_), View::Columns) if self.search.is_none() => self.columns_view(cx),
             _ => self.list(cx),
         };
         let this = cx.entity().downgrade();
@@ -204,11 +206,16 @@ impl Render for Browser {
             .text_color(p.ink)
             .child(self.path_bar(window, cx))
             .children(if self.in_space() { None } else { self.drive_header(cx) })
+            .when(self.place == Place::Bin, |view| view.child(self.bin_header(cx)))
             .child(
                 div()
                     .id("corps")
-                    // Pendant qu'on écrit un nom, Espace ou Suppr ne sont plus des raccourcis.
-                    .key_context(if self.renaming.is_some() { "Renommage" } else { "Fichiers" })
+                    // Pendant qu'on écrit un nom ou cherche un paramètre, Espace ou Suppr ne sont plus des raccourcis.
+                    .key_context(if self.renaming.is_some() || self.place == Place::Settings {
+                        "Renommage"
+                    } else {
+                        "Fichiers"
+                    })
                     .track_focus(&self.focus)
                     .relative()
                     .flex_1()
@@ -289,7 +296,7 @@ impl Render for Browser {
                         None => menu,
                     }),
             )
-            .when(self.place != Place::Home, |view| view.child(self.status(cx)))
+            .when(!matches!(self.place, Place::Home | Place::Settings), |view| view.child(self.status(cx)))
     }
 }
 
@@ -335,7 +342,7 @@ impl Browser {
             .child(nav("suite", IconName::ArrowRight, "Suivant (Alt+→)", forward, cx, Self::go_forward))
             .child(nav("haut", IconName::ArrowUp, "Remonter (Retour arrière)", up, cx, Self::go_up))
             .child(self.thread(cx))
-            .when(self.folder().is_some(), |bar| {
+            .when(!matches!(self.place, Place::Home | Place::Settings), |bar| {
                 bar.child(
                     div()
                         .w(px(self.filter_width()))
@@ -375,6 +382,9 @@ impl Browser {
             .map(|a| Place::Folder(a.into()))
             .chain([Place::Home])
             .collect();
+        if matches!(self.place, Place::Bin | Place::Settings) {
+            stops = vec![self.place.clone(), Place::Home];
+        }
         stops.reverse();
         let here = stops.iter().position(|stop| *stop == self.place).unwrap_or(0);
         // Place disponible : la largeur mesurée moins les boutons et le filtre.
@@ -476,7 +486,15 @@ impl Browser {
                 .when(active, |header| header.child(Icon::new(arrow).size(px(12.))))
                 .on_click(cx.listener(move |this, _, _, cx| this.sort_by(key, cx)))
         };
-        let place = if searching { "Dossier" } else { "Type" };
+        let bin = self.place == Place::Bin;
+        let wide = searching || bin;
+        let place = if bin {
+            "Dossier d’origine"
+        } else if searching {
+            "Dossier"
+        } else {
+            "Type"
+        };
         let (date, kind) = self.roomy();
         div()
             .size_full()
@@ -495,10 +513,10 @@ impl Browser {
                     // Trier ne vide pas la sélection.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header(SortKey::Name, "Nom", cx).flex_1().pl(px(26.)))
-                    .when(date, |row| row.child(header(SortKey::Modified, "Modifié", cx).w(px(140.))))
-                    .when(kind, |row| {
-                        row.child(header(SortKey::Kind, place, cx).w(px(if searching { 220. } else { 90. })))
+                    .when(date, |row| {
+                        row.child(header(SortKey::Modified, if bin { "Supprimé" } else { "Modifié" }, cx).w(px(140.)))
                     })
+                    .when(kind, |row| row.child(header(SortKey::Kind, place, cx).w(px(if wide { 220. } else { 90. }))))
                     .child(header(SortKey::Size, "Taille", cx).w(px(110.)).justify_end()),
             )
             .child(self.rows("liste", self.shown.len(), &self.scroll.clone(), cx, |this, range, cx| {
@@ -571,8 +589,8 @@ impl Browser {
                     this.click(at, keys, cx);
                 }
             }))
-            .on_drag(dragged, |dragged, _, _, cx| dragged.start(cx))
-            .when(entry.is_dir(), |item| item.drop_into(entry.path.clone(), cx))
+            .when(entry.origin.is_none(), |item| item.on_drag(dragged, |dragged, _, _, cx| dragged.start(cx)))
+            .when(entry.is_dir() && entry.origin.is_none(), |item| item.drop_into(entry.path.clone(), cx))
     }
 
     fn name(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -602,7 +620,11 @@ impl Browser {
         let share = size.filter(|_| self.largest > 0).map_or(0., |size| size as f32 / self.largest as f32);
         let change = self.repo.as_ref().and_then(|repo| repo.change(&entry.path));
         let searching = self.search.is_some();
-        let place = if searching {
+        let origin = entry.origin.as_ref().and_then(|origin| origin.parent());
+        let wide = searching || origin.is_some();
+        let place = if let Some(origin) = origin {
+            origin.to_string_lossy().into_owned()
+        } else if searching {
             let root = self.folder().unwrap_or(Path::new(""));
             let parent = entry.path.parent().unwrap_or(root);
             parent.strip_prefix(root).unwrap_or(parent).to_string_lossy().into_owned()
@@ -661,7 +683,7 @@ impl Browser {
                     .when(has_kind, |row| {
                         row.child(
                             div()
-                                .w(px(if searching { 220. } else { 90. }))
+                                .w(px(if wide { 220. } else { 90. }))
                                 .flex_none()
                                 .truncate()
                                 .text_color(p.ink2)
@@ -961,7 +983,12 @@ impl Browser {
 
     pub fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let filtered = !self.filter.read(cx).value().is_empty();
-        let text = if self.search.is_some() {
+        let bin = self.place == Place::Bin;
+        let text = if bin && filtered {
+            "Rien ne correspond dans la corbeille."
+        } else if bin {
+            "La corbeille est vide."
+        } else if self.search.is_some() {
             "Rien trouvé ici ni dans les sous-dossiers. Échap revient au dossier."
         } else if filtered {
             "Rien ne correspond dans ce dossier. Entrée cherche aussi dans les sous-dossiers."
@@ -970,7 +997,43 @@ impl Browser {
         } else {
             "Dossier vide. Dépose des fichiers ici, ou Ctrl+Maj+N pour créer un dossier."
         };
-        self.message(if filtered { IconName::SearchX } else { IconName::FolderOpen }, text.into(), cx)
+        let icon = if bin { IconName::Trash } else { IconName::FolderOpen };
+        self.message(if filtered { IconName::SearchX } else { icon }, text.into(), cx)
+    }
+
+    /// Bandeau de la corbeille : rendre ce qui est choisi, ou tout effacer.
+    fn bin_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_none()
+            .px_5()
+            .pb_3()
+            .gap_3()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette(cx).ink2)
+                    .child("Tout peut revenir à sa place tant que la corbeille n’est pas vidée."),
+            )
+            .child(
+                Button::new("restaurer")
+                    .label("Restaurer")
+                    .small()
+                    .primary()
+                    .disabled(self.chosen().is_empty())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Restore), cx)),
+            )
+            .child(
+                Button::new("vider")
+                    .label("Vider la corbeille…")
+                    .small()
+                    .outline()
+                    .disabled(self.entries.is_empty())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(EmptyBin), cx)),
+            )
     }
 
     fn message(&self, icon: IconName, text: String, cx: &mut Context<Self>) -> AnyElement {

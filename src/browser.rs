@@ -25,6 +25,8 @@ const MAX_RESULTS: usize = 50_000;
 pub enum Place {
     Home,
     Folder(PathBuf),
+    Bin,
+    Settings,
 }
 
 impl Place {
@@ -32,6 +34,8 @@ impl Place {
         match self {
             Place::Home => "Accueil".into(),
             Place::Folder(path) => folder_name(path),
+            Place::Bin => "Corbeille".into(),
+            Place::Settings => "Paramètres".into(),
         }
     }
 }
@@ -74,6 +78,8 @@ pub enum Event {
         copy: Option<bool>,
     },
     OpenTab(PathBuf),
+    /// Montrer en grand ce qui est choisi.
+    Look,
     RenameMany(Vec<PathBuf>),
     Failed(String),
 }
@@ -95,6 +101,8 @@ pub struct Browser {
     pub view: View,
     pub sort: Sort,
     pub filter: Entity<InputState>,
+    /// Catégorie ouverte dans les paramètres.
+    pub section: usize,
     query: Query,
     pub search: Option<Search>,
     pub loading: bool,
@@ -134,7 +142,7 @@ impl Focusable for Browser {
 
 impl Browser {
     pub fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer ou chercher"));
+        let filter = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, Self::on_filter),
@@ -156,6 +164,7 @@ impl Browser {
             view: settings.view,
             sort: settings.view.sort(settings.sort),
             filter,
+            section: 0,
             query: Query::default(),
             search: None,
             loading: false,
@@ -189,7 +198,7 @@ impl Browser {
     pub fn folder(&self) -> Option<&Path> {
         match &self.place {
             Place::Folder(path) => Some(path),
-            Place::Home => None,
+            Place::Home | Place::Bin | Place::Settings => None,
         }
     }
 
@@ -233,7 +242,11 @@ impl Browser {
         self.watcher = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.query = Query::default();
-        self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+        let hint = if self.place == Place::Settings { "Chercher un paramètre" } else { "Filtrer ou chercher" };
+        self.filter.update(cx, |filter, cx| {
+            filter.set_placeholder(hint, window, cx);
+            filter.set_value("", window, cx);
+        });
         self.load(cx);
         self.watch(cx);
         cx.emit(Event::Moved);
@@ -304,6 +317,9 @@ impl Browser {
 
     /// Relit le dossier. L'affichage actuel reste jusqu'à l'arrivée du nouveau.
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        if self.place == Place::Bin {
+            return self.load_bin(cx);
+        }
         let Some(dir) = self.folder().map(Path::to_path_buf) else { return };
         if self.search.is_some() {
             return;
@@ -327,6 +343,32 @@ impl Browser {
                 if this.generation == generation {
                     this.loaded(dir, read, cx);
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn load_bin(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = self.entries.is_empty();
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_spawn(async { entree::read_bin() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.loading = false;
+                let at = this.cursor.and_then(|c| this.at(c)).map(|entry| entry.path.clone());
+                this.error = read.as_ref().err().map(|error| format!("Lecture impossible : {error}"));
+                this.entries = read.unwrap_or_default();
+                // Windows a noté la taille des dossiers en les supprimant.
+                let folders = this.entries.iter().filter(|entry| entry.is_dir());
+                cx.global_mut::<SizeCache>().0.extend(folders.map(|entry| (entry.path.clone(), entry.size)));
+                this.arrange(cx);
+                this.cursor = at.and_then(|path| this.position(&path));
+                this.anchor = this.cursor;
+                cx.emit(Event::Selection);
             });
         })
         .detach();
@@ -439,6 +481,9 @@ impl Browser {
 
     /// Après une opération : si le dossier a disparu, on remonte au premier parent encore là.
     pub fn settle(&mut self, changed: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.place == Place::Bin {
+            return self.load(cx);
+        }
         let Some(dir) = self.folder().map(Path::to_path_buf) else { return };
         // Choisis dans la vue Espace, puis partis du disque : plus rien à montrer.
         self.picked.retain(|entry| entry.path.symlink_metadata().is_ok());
@@ -787,8 +832,14 @@ impl Browser {
         cx.notify();
     }
 
+    /// Vide dans la corbeille : renommer, copier ou déplacer ses fichiers internes la casserait.
     pub fn chosen_paths(&self) -> Vec<PathBuf> {
-        self.chosen().into_iter().map(|e| e.path.clone()).collect()
+        self.chosen().into_iter().filter(|e| e.origin.is_none()).map(|e| e.path.clone()).collect()
+    }
+
+    /// Choisis dans la corbeille : (place dans la corbeille, place d'origine).
+    pub fn chosen_in_bin(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.chosen().into_iter().filter_map(|e| Some((e.path.clone(), e.origin.clone()?))).collect()
     }
 
     pub fn select_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
@@ -929,7 +980,10 @@ impl Browser {
     }
 
     fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if entry.is_dir() {
+        if entry.origin.is_some() {
+            // Comme dans Windows, rien ne s'ouvre depuis la corbeille : on regarde seulement.
+            cx.emit(Event::Look);
+        } else if entry.is_dir() {
             self.go(Place::Folder(entry.path), window, cx);
         } else {
             open_file(entry.path, cx);
@@ -938,6 +992,9 @@ impl Browser {
 
     pub fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.chosen();
+        if self.place == Place::Bin && !chosen.is_empty() {
+            return cx.emit(Event::Look);
+        }
         if let [one] = chosen.as_slice() {
             let one = (*one).clone();
             return self.open_entry(one, window, cx);

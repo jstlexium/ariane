@@ -223,6 +223,7 @@ mod tests {
             hidden: false,
             link: false,
             cloud: false,
+            origin: None,
         }
     }
 

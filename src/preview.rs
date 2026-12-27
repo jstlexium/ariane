@@ -247,8 +247,11 @@ impl Preview {
             ext => format!("{}, {}", entry.kind.label(), ext.to_uppercase()),
         };
         let mut facts = vec![("Nature", kind), ("Taille", size)];
-        facts.extend(entry.modified.map(|time| ("Modifié", human_date(time))));
+        let date = if entry.origin.is_some() { "Supprimé" } else { "Modifié" };
+        facts.extend(entry.modified.map(|time| (date, human_date(time))));
         facts.extend(entry.created.map(|time| ("Créé", human_date(time))));
+        let origin = entry.origin.as_ref().and_then(|origin| origin.parent());
+        facts.extend(origin.map(|folder| ("Origine", folder.to_string_lossy().into_owned())));
         if entry.cloud {
             facts.push(("Contenu", "En ligne seulement".into()));
         }

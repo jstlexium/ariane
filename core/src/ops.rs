@@ -92,6 +92,10 @@ pub enum Job {
     Trash(Vec<PathBuf>),
     /// Suppression définitive.
     Erase(Vec<PathBuf>),
+    /// Hors de la corbeille : (place dans la corbeille, place d'origine).
+    Restore(Vec<(PathBuf, PathBuf)>),
+    /// Suppression définitive de ce qui est déjà dans la corbeille, mêmes paires.
+    Purge(Vec<(PathBuf, PathBuf)>),
     /// Plan issu de [`crate::renommage::plan`].
     Rename(Vec<(PathBuf, PathBuf)>),
     NewFolder(PathBuf),
@@ -108,11 +112,14 @@ impl Job {
             [one] => format!("« {} »", name(one)),
             many => format!("{} éléments", many.len()),
         };
+        let origins = |items: &[(PathBuf, PathBuf)]| items.iter().map(|item| item.1.clone()).collect::<Vec<_>>();
         match self {
             Job::Copy { sources, dest, .. } => format!("Copier {} vers {}", some(sources), name(dest)),
             Job::Move { sources, dest, .. } => format!("Déplacer {} vers {}", some(sources), name(dest)),
             Job::Trash(paths) => format!("Mettre {} à la corbeille", some(paths)),
             Job::Erase(paths) => format!("Supprimer définitivement {}", some(paths)),
+            Job::Restore(items) => format!("Restaurer {}", some(&origins(items))),
+            Job::Purge(items) => format!("Supprimer définitivement {}", some(&origins(items))),
             Job::Rename(moves) => match moves.as_slice() {
                 [(from, to)] => format!("Renommer « {} » en « {} »", name(from), name(to)),
                 many => format!("Renommer {} éléments", many.len()),
@@ -127,7 +134,9 @@ impl Job {
     pub fn leaving(&self) -> Vec<PathBuf> {
         match self {
             Job::Move { sources: paths, .. } | Job::Trash(paths) | Job::Erase(paths) => paths.clone(),
-            Job::Rename(moves) => moves.iter().map(|(from, _)| from.clone()).collect(),
+            Job::Rename(pairs) | Job::Restore(pairs) | Job::Purge(pairs) => {
+                pairs.iter().map(|(from, _)| from.clone()).collect()
+            }
             Job::Undo { steps, .. } => steps.iter().filter_map(|step| step.arrival().map(Path::to_path_buf)).collect(),
             Job::Copy { .. } | Job::NewFolder(_) | Job::NewFile(_) => Vec::new(),
         }
@@ -174,12 +183,36 @@ pub fn run(job: &Job, verify: bool, control: &Control) -> Report {
     match job {
         Job::Copy { sources, dest, clash } => worker.transfer_all(sources, dest, *clash, false),
         Job::Move { sources, dest, clash } => worker.transfer_all(sources, dest, *clash, true),
-        Job::Trash(paths) => worker.each(paths, Worker::trash),
-        Job::Erase(paths) => worker.each(paths, |worker, path| {
-            if let Err(error) = readable(path).and_then(|()| erase(path)) {
-                worker.fail(path, error);
-            }
-        }),
+        Job::Trash(paths) => worker.each(paths, |path| path, |worker, path| worker.trash(path)),
+        Job::Erase(paths) => worker.each(
+            paths,
+            |path| path,
+            |worker, path| {
+                if let Err(error) = readable(path).and_then(|()| erase(path)) {
+                    worker.fail(path, error);
+                }
+            },
+        ),
+        Job::Restore(items) => worker.each(
+            items,
+            |(_, origin)| origin,
+            |worker, (in_bin, origin)| {
+                // La place a pu être reprise : on garde les deux.
+                let to = free_name(origin);
+                match win::restore(in_bin, &to) {
+                    Ok(()) => worker.created(&to),
+                    Err(error) => worker.fail(origin, error),
+                }
+            },
+        ),
+        Job::Purge(items) => worker.each(
+            items,
+            |(_, origin)| origin,
+            |worker, (in_bin, origin)| match erase(in_bin) {
+                Ok(()) => win::forget_sheet(in_bin),
+                Err(error) => worker.fail(origin, error),
+            },
+        ),
         Job::Rename(moves) => worker.rename(moves),
         Job::NewFolder(path) => worker.create(path, |path| std::fs::create_dir(path)),
         Job::NewFile(path) => worker.create(path, |path| std::fs::File::create_new(path).map(drop)),
@@ -215,14 +248,14 @@ impl Worker<'_> {
         !self.control.stop.stopped()
     }
 
-    fn each(&mut self, paths: &[PathBuf], mut act: impl FnMut(&mut Self, &Path)) {
-        self.control.total.store(paths.len() as u64, Relaxed);
-        for path in paths {
+    fn each<T>(&mut self, items: &[T], path: impl Fn(&T) -> &PathBuf, mut act: impl FnMut(&mut Self, &T)) {
+        self.control.total.store(items.len() as u64, Relaxed);
+        for item in items {
             if !self.go_on() {
                 return;
             }
-            *self.control.current.lock().unwrap() = name(path);
-            act(self, path);
+            *self.control.current.lock().unwrap() = name(path(item));
+            act(self, item);
             self.control.done.fetch_add(1, Relaxed);
         }
     }
@@ -694,6 +727,34 @@ mod tests {
         assert!(redone.errors.is_empty(), "{:?}", redone.errors);
         assert_eq!(sandbox.state(), after);
         clean(&redone);
+    }
+
+    #[test]
+    fn the_bin_gives_back_or_erases() {
+        let s = Sandbox::new(&[("a/un.txt", "1"), ("b.txt", "vieux"), ("c.txt", "c")]);
+        let binned = |path: PathBuf| match go(Job::Trash(vec![path])).steps.remove(0) {
+            Step::Trashed { path, in_bin } => (in_bin, path),
+            step => panic!("{step:?}"),
+        };
+        let items = vec![binned(s.at("a")), binned(s.at("b.txt"))];
+        // La place de « b.txt » est reprise : rien n'est écrasé.
+        fs::write(s.at("b.txt"), "neuf").unwrap();
+        let back = go(Job::Restore(items));
+        assert!(back.errors.is_empty(), "{:?}", back.errors);
+        assert_eq!(fs::read_to_string(s.at("a/un.txt")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(s.at("b.txt")).unwrap(), "neuf");
+        assert_eq!(fs::read_to_string(s.at("b (2).txt")).unwrap(), "vieux");
+        // Annuler la restauration remet à la corbeille.
+        let undone = undo(&back.steps);
+        assert!(undone.errors.is_empty() && !s.at("a").exists() && !s.at("b (2).txt").exists());
+        clean(&undone);
+
+        let (in_bin, origin) = binned(s.at("c.txt"));
+        let sheet = in_bin.with_file_name(name(&in_bin).replacen("$R", "$I", 1));
+        assert!(sheet.exists());
+        let gone = go(Job::Purge(vec![(in_bin.clone(), origin)]));
+        assert!(gone.errors.is_empty() && gone.steps.is_empty());
+        assert!(!in_bin.exists() && !sheet.exists());
     }
 
     #[test]
