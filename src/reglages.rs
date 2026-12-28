@@ -45,6 +45,8 @@ pub struct Settings {
     /// Dans la vue Espace, les planètes ou la carte sous l'arborescence.
     pub overview: bool,
     pub sort: Sort,
+    /// Dans la vue Espace, un ciel de nuit plutôt que le fond d'Ariane.
+    pub sky: bool,
     pub pins: Vec<PathBuf>,
     /// Les premiers pas ont été vus.
     pub welcomed: bool,
@@ -64,7 +66,9 @@ impl Default for Settings {
             view: View::List,
             planets: true,
             overview: true,
-            sort: Sort::default(),
+            // Ce qui vient d'arriver se voit en premier.
+            sort: Sort { key: SortKey::Modified, descending: true },
+            sky: true,
             pins: Vec::new(),
             welcomed: false,
             tabs: Vec::new(),

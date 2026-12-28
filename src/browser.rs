@@ -572,7 +572,10 @@ impl Browser {
         self.picked = if view == View::Map { chosen } else { Vec::new() };
         self.sort = view.sort(Settings::get(cx).sort);
         self.arrange(cx);
-        Settings::change(cx, |settings| settings.view = view);
+        // La vue Espace se demande : les prochains onglets s'ouvrent dans la vue d'avant.
+        if view != View::Map {
+            Settings::change(cx, |settings| settings.view = view);
+        }
         match view {
             View::Map if self.map.is_none() => self.scan_map(cx),
             View::Columns => {
@@ -953,7 +956,7 @@ impl Browser {
             self.child = None;
             return;
         };
-        let hidden = Settings::get(cx).hidden;
+        let (hidden, sort) = (Settings::get(cx).hidden, self.sort);
         cx.spawn(async move |this, cx| {
             let entries = cx
                 .background_spawn({
@@ -961,7 +964,7 @@ impl Browser {
                     async move {
                         let mut entries = entree::read_dir(&folder).unwrap_or_default();
                         entries.retain(|e| hidden || !e.hidden);
-                        entries.sort_by(|a, b| entree::compare(a, b, Sort::default(), |e| e.size));
+                        entries.sort_by(|a, b| entree::compare(a, b, sort, |e| e.size));
                         entries
                     }
                 })

@@ -521,7 +521,7 @@ impl Browser {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header(SortKey::Name, "Nom", cx).flex_1().pl(px(26.)))
                     .when(date, |row| {
-                        row.child(header(SortKey::Modified, if bin { "Supprimé" } else { "Modifié" }, cx).w(px(140.)))
+                        row.child(header(SortKey::Modified, if bin { "Supprimé" } else { "Date" }, cx).w(px(140.)))
                     })
                     .when(kind, |row| row.child(header(SortKey::Kind, place, cx).w(px(if wide { 220. } else { 90. }))))
                     .child(header(SortKey::Size, "Taille", cx).w(px(110.)).justify_end()),
@@ -701,7 +701,7 @@ impl Browser {
                     }),
             )
             .when(full, |row| {
-                let date = entry.modified.map(human_date).unwrap_or_default();
+                let date = entry.date().map(human_date).unwrap_or_default();
                 let (has_date, has_kind) = self.roomy();
                 row.when(has_date, |row| row.child(div().w(px(140.)).flex_none().text_color(p.ink2).child(date)))
                     .when(has_kind, |row| {

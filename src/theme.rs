@@ -94,8 +94,13 @@ pub fn palette(cx: &App) -> Palette {
     *cx.global::<Palette>()
 }
 
-/// Les couleurs de la vue Espace : la nuit, même quand Ariane est claire.
-pub fn space() -> Palette {
+/// Les couleurs de la vue Espace : celles d'Ariane, ou la nuit si le fond étoilé est demandé.
+pub fn space(cx: &App) -> Palette {
+    if Settings::get(cx).sky { night_sky() } else { palette(cx) }
+}
+
+/// La nuit, même quand Ariane est claire.
+pub fn night_sky() -> Palette {
     Palette {
         dark: true,
         chrome: hex(0x05071A),

@@ -254,7 +254,7 @@ pub fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let p = theme::space();
+    let p = theme::space(cx);
     let since = system.travel.map_or(TRAVEL, |(start, _)| start.elapsed());
     let still = since >= TRAVEL || cx.reduce_motion();
     if !still {
@@ -372,7 +372,7 @@ pub fn paint(
             write(human_size(belt.size).into(), LABEL, belt.x, middle, 12., false, p.ink2);
         }
         let edge = (sun_x + sun_radius) * 0.46;
-        let (dark, wide) = (p.on_ink(), 2. * edge - 14.);
+        let (dark, wide) = (theme::night_sky().on_ink(), 2. * edge - 14.);
         match system.disk {
             Some((used, total)) => {
                 write(system.name.clone(), wide, edge, middle - 41., 14., true, dark);

@@ -1,6 +1,6 @@
 //! La vue Espace, à la manière de WinDirStat : l'arborescence et les types de fichiers en haut, une vue
 //! d'ensemble sur toute la largeur en bas, en planètes ou en carte. Choisir un élément d'un côté le montre
-//! des deux. Le décor est un ciel de nuit, dans les deux thèmes.
+//! des deux. Le décor est un ciel de nuit, ou le fond d'Ariane (`Settings::sky`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -212,7 +212,7 @@ impl Browser {
     }
 
     pub fn space_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = theme::space();
+        let p = theme::space(cx);
         let Some(map) = &self.map else {
             let seen = self.map_seen.load(Relaxed) as usize;
             let waiting = div()
@@ -279,7 +279,7 @@ impl Browser {
 
     /// Le dossier de la vue d'ensemble, ceux qui y mènent, et le choix entre planètes et carte.
     fn crumbs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let p = theme::space();
+        let p = theme::space(cx);
         let map = self.map.as_ref()?;
         let root = &map.survey.root.path;
         let here = &map.chart.shown(&map.survey.root).path;
@@ -354,7 +354,7 @@ impl Browser {
 
     /// Ce qui est mesuré, et quoi en faire.
     fn space_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let p = theme::space();
+        let p = theme::space(cx);
         let map = self.map.as_ref()?;
         let root = &map.survey.root;
         let drive = cx.global::<Lieux>().drives.iter().find(|drive| drive.path == root.path);
@@ -427,7 +427,7 @@ impl Browser {
     }
 
     fn tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = theme::space();
+        let p = theme::space(cx);
         let Some(map) = &self.map else { return div().into_any_element() };
         let [files, folders, date] = self.tree_columns();
         let (column, descending) = (map.tree.column, map.tree.descending);
@@ -476,7 +476,7 @@ impl Browser {
     }
 
     fn branch(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = theme::space();
+        let p = theme::space(cx);
         let map = self.map.as_ref()?;
         let branch = map.tree.branches.get(at)?.clone();
         let selected = !branch.crumbs && self.selected.contains(&branch.path);
@@ -493,7 +493,7 @@ impl Browser {
         };
         let number =
             |width: f32, text: String| div().w(px(width)).flex_none().text_right().text_color(p.ink2).child(text);
-        let color = kind_tint(LEVELS[branch.depth % LEVELS.len()], true);
+        let color = kind_tint(LEVELS[branch.depth % LEVELS.len()], p.dark);
         let label = div().min_w_0().gap(px(6.)).flex().items_center().child(icon).child(
             div()
                 .min_w_0()
@@ -653,7 +653,7 @@ impl Browser {
     }
 
     fn biggest_files(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = theme::space();
+        let p = theme::space(cx);
         let Some(map) = &self.map else { return div().into_any_element() };
         div()
             .size_full()
@@ -673,7 +673,7 @@ impl Browser {
     }
 
     fn biggest_file(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = theme::space();
+        let p = theme::space(cx);
         let Survey { root, biggest, .. } = &self.map.as_ref()?.survey;
         let Node { path, name, kind, size, .. } = biggest.get(at)?.clone();
         let parent = path.parent().unwrap_or(&root.path);
@@ -717,7 +717,7 @@ impl Browser {
     // ---- Les types de fichiers ----
 
     fn types(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = theme::space();
+        let p = theme::space(cx);
         let Some(map) = &self.map else { return div().into_any_element() };
         div()
             .size_full()
@@ -739,7 +739,7 @@ impl Browser {
     }
 
     fn one_type(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = theme::space();
+        let p = theme::space(cx);
         let map = self.map.as_ref()?;
         let one = map.survey.types.get(at)?;
         let on = map.chart.ext.as_ref() == Some(&one.ext);
@@ -824,7 +824,7 @@ impl Browser {
             .relative()
             .size_full()
             .child(drawing.size_full())
-            .children(self.map_tip())
+            .children(self.map_tip(cx))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some(map) = &mut this.map {
                     map.chart.pointer = Some(event.position);
@@ -900,8 +900,8 @@ impl Browser {
     }
 
     /// Étiquette qui suit le pointeur : ce que c'est, et sa part.
-    fn map_tip(&self) -> Option<impl IntoElement> {
-        let p = theme::space();
+    fn map_tip(&self, cx: &App) -> Option<impl IntoElement> {
+        let p = theme::space(cx);
         let map = self.map.as_ref()?;
         let root = &map.survey.root;
         let here = map.chart.shown(root);
@@ -967,13 +967,19 @@ fn type_name(ext: &str, kind: Kind) -> SharedString {
 
 /// Pose une vue sur le ciel, dans un cadre arrondi.
 fn sky(view: Div, p: theme::Palette, cx: &App) -> AnyElement {
-    let plain = Settings::get(cx).performance;
+    let settings = Settings::get(cx);
+    let (night, stars_shown) = (settings.sky, settings.sky && !settings.performance);
     let stars = canvas(|_, _, _| {}, |bounds, _, window, cx| systeme::paint_sky(bounds, px(14.), window, cx));
     let frame = div().relative().size_full().rounded(px(14.)).overflow_hidden().text_color(p.ink);
     div()
         .size_full()
         .px_2()
-        .child(frame.bg(p.chrome).when(!plain, |frame| frame.child(stars.absolute().size_full())).child(view))
+        .child(
+            frame
+                .when(night, |frame| frame.bg(p.chrome))
+                .when(stars_shown, |frame| frame.child(stars.absolute().size_full()))
+                .child(view),
+        )
         .into_any_element()
 }
 

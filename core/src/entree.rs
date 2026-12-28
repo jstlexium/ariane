@@ -112,6 +112,11 @@ impl Entry {
         self.kind == Kind::Folder
     }
 
+    /// Le plus récent entre arrivé ici et modifié : un fichier copié garde sa vieille date de modification.
+    pub fn date(&self) -> Option<SystemTime> {
+        self.modified.max(self.created)
+    }
+
     pub fn extension(&self) -> &str {
         if self.is_dir() { "" } else { extension(&self.name) }
     }
@@ -182,13 +187,14 @@ pub fn compare(a: &Entry, b: &Entry, sort: Sort, size: impl Fn(&Entry) -> u64) -
     let folders_first = b.is_dir().cmp(&a.is_dir());
     let by_key = match sort.key {
         SortKey::Name => natural(&a.name, &b.name),
-        SortKey::Modified => a.modified.cmp(&b.modified),
+        SortKey::Modified => a.date().cmp(&b.date()),
         SortKey::Kind => a.kind.cmp(&b.kind).then_with(|| a.extension().cmp(b.extension())),
         SortKey::Size => size(a).cmp(&size(b)),
     };
     let by_key = if sort.descending { by_key.reverse() } else { by_key };
-    // Par taille, un gros dossier compte autant qu'un gros fichier.
-    if sort.key == SortKey::Size { by_key } else { folders_first.then(by_key) }.then_with(|| natural(&a.name, &b.name))
+    // Par taille ou par date, les dossiers se mêlent aux fichiers : le plus gros ou le plus récent d'abord.
+    if matches!(sort.key, SortKey::Size | SortKey::Modified) { by_key } else { folders_first.then(by_key) }
+        .then_with(|| natural(&a.name, &b.name))
 }
 
 /// Ordre humain : « photo 2 » avant « photo 10 », sans tenir compte des accents ni des majuscules.
@@ -284,5 +290,25 @@ mod tests {
         entries.sort_by(|a, b| compare(a, b, Sort::default(), |e| e.size));
         assert_eq!(entries[0].name, "z");
         assert_eq!((entries[1].kind, entries[1].size), (Kind::Image, 3));
+    }
+
+    #[test]
+    fn newest_first_counts_arrival_and_mixes_folders() {
+        let day = |n: u64| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n * 86_400));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("copie.png"), b"").unwrap();
+        std::fs::write(dir.path().join("ancien.txt"), b"").unwrap();
+        std::fs::create_dir(dir.path().join("dossier")).unwrap();
+        let mut entries = read_dir(dir.path()).unwrap();
+        for entry in &mut entries {
+            (entry.created, entry.modified) = match entry.name.as_str() {
+                "copie.png" => (day(9), day(1)),
+                "dossier" => (day(5), day(6)),
+                _ => (day(2), day(3)),
+            };
+        }
+        entries.sort_by(|a, b| compare(a, b, Sort { key: SortKey::Modified, descending: true }, |e| e.size));
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["copie.png", "dossier", "ancien.txt"]);
     }
 }

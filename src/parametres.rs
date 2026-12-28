@@ -164,6 +164,20 @@ impl Browser {
                         .into_any_element(),
                 );
                 row(
+                    IconName::Sparkles,
+                    "Fond étoilé",
+                    "Un ciel de nuit derrière la vue Espace. Sinon, le même fond que le reste d’Ariane.",
+                    Switch::new("fond-etoile")
+                        .checked(settings.sky)
+                        .accessibility_label("Fond étoilé")
+                        .on_click(|on, _, cx| {
+                            let on = *on;
+                            Settings::change(cx, |settings| settings.sky = on);
+                            cx.refresh_windows();
+                        })
+                        .into_any_element(),
+                );
+                row(
                     IconName::Zap,
                     "Mode performance",
                     "Pour un petit PC : sans animations, transparence, planètes ni mesure automatique.",

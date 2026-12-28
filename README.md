@@ -94,6 +94,7 @@ l'espace » garde l'arborescence et la carte.
 
 - onglets et deux volets, rouverts comme on les a laissés ;
 - quatre vues : liste, grille avec miniatures, colonnes, espace ;
+- le plus récent en haut, dossiers et fichiers mêlés, ou un autre tri d'un clic sur une colonne ;
 - sélection de plusieurs fichiers en gardant le clic gauche appuyé ;
 - aperçu des images, du texte coloré et des dossiers, en grand avec la barre d'espace ;
 - étagère (`Ctrl+E`) où poser des fichiers le temps de changer de dossier ;
@@ -127,9 +128,9 @@ Toutes les commandes, avec leur touche, sont dans `Ctrl+K`.
 
 Un voile léger sur le flou de Windows 11, des angles doux, de l'air entre les lignes et presque aucun
 trait. Des icônes pleines et vives, une couleur par nature de fichier, et le rouge du fil réservé à
-l'endroit où l'on est. La vue Espace reste un ciel de nuit, même en couleurs claires. Les fenêtres de
-choix restent opaques, pour bien se lire. Si les effets de transparence de Windows sont coupés, le
-fond devient uni.
+l'endroit où l'on est. La vue Espace est un ciel de nuit, même en couleurs claires ; « Fond étoilé »,
+dans les paramètres, lui rend le fond du reste d'Ariane. Les fenêtres de choix restent opaques, pour
+bien se lire. Si les effets de transparence de Windows sont coupés, le fond devient uni.
 
 Les captures montrent un dossier d'essai et un disque de Windows, posés sur un fond dégradé.
 
