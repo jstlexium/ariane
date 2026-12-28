@@ -17,6 +17,7 @@ use gpui_kit::*;
 use notify::Watcher as _;
 
 use crate::espace::Map;
+use crate::lasso::Lasso;
 use crate::reglages::{Settings, View};
 
 const MAX_RESULTS: usize = 50_000;
@@ -97,7 +98,7 @@ pub struct Browser {
     /// Éléments choisis dans la vue Espace, qui peuvent être plus profonds que ce dossier.
     pub picked: Vec<Entry>,
     pub cursor: Option<usize>,
-    anchor: Option<usize>,
+    pub anchor: Option<usize>,
     pub view: View,
     pub sort: Sort,
     pub filter: Entity<InputState>,
@@ -126,6 +127,9 @@ pub struct Browser {
     pub focus: FocusHandle,
     /// Le clic en cours a touché un élément, pas le vide.
     pub hit: bool,
+    pub lasso: Option<Lasso>,
+    /// Le lasso a bougé : le relâchement n'est pas un clic.
+    pub swept: bool,
     pub scroll: UniformListScrollHandle,
     pub parent_scroll: UniformListScrollHandle,
     pub columns: usize,
@@ -186,6 +190,8 @@ impl Browser {
             generation: 0,
             focus,
             hit: false,
+            lasso: None,
+            swept: false,
             scroll: UniformListScrollHandle::new(),
             parent_scroll: UniformListScrollHandle::new(),
             columns: 1,
@@ -236,7 +242,7 @@ impl Browser {
         self.selected.clear();
         self.picked.clear();
         self.leave_map(cx);
-        (self.cursor, self.anchor) = (None, None);
+        (self.cursor, self.anchor, self.lasso) = (None, None, None);
         (self.search, self.error, self.repo, self.child, self.renaming) = (None, None, None, None, None);
         self.parent.clear();
         self.watcher = None;

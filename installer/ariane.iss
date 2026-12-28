@@ -2,7 +2,7 @@
 ; Compiler après `cargo build --release` et la copie de l'exécutable dans dist :
 ;   ISCC installer\ariane.iss
 
-#define Version "0.3.1"
+#define Version "0.4.0"
 #define WinE "Software\Classes\CLSID\{{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow"
 #define WinECode StringChange(WinE, "{{", "{")
 

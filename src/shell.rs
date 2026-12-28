@@ -410,7 +410,7 @@ impl Shell {
         self.ask(title, text, answers, false, window, cx);
     }
 
-    /// Pose une question. La dernière réponse est mise en avant.
+    /// Pose une question. La dernière réponse est mise en avant : Entrée la donne, Échap annule.
     fn ask(
         &mut self,
         title: String,
@@ -421,6 +421,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity().downgrade();
+        let ready = cx.focus_handle();
+        let default = ready.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let p = palette(cx);
             let last = answers.len() - 1;
@@ -428,6 +430,7 @@ impl Shell {
                 let (this, answer) = (this.clone(), answer.clone());
                 Button::new(("reponse", i))
                     .label(*label)
+                    .when(i == last, |button| button.track_focus(&default))
                     .when(i == last && danger, |button| button.danger())
                     .when(i == last && !danger, |button| button.primary())
                     .on_click(move |_, window, cx| {
@@ -449,6 +452,7 @@ impl Shell {
                 )
                 .footer(DialogFooter::new().child(cancel).children(buttons))
         });
+        ready.focus(window, cx);
     }
 
     fn trash(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {

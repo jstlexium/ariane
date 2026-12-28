@@ -8,6 +8,7 @@ mod duplicates;
 mod espace;
 mod icones;
 mod images;
+mod lasso;
 mod menus;
 mod palette;
 mod parametres;

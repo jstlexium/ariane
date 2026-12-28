@@ -23,9 +23,11 @@ use crate::reglages::{Settings, View};
 use crate::theme::{gauge, kind_color, palette};
 use crate::*;
 
-const ROW: Pixels = px(34.);
-const TILE_WIDTH: f32 = 128.;
-const TILE_HEIGHT: Pixels = px(142.);
+pub const ROW: Pixels = px(34.);
+pub const TILE_WIDTH: f32 = 128.;
+pub const TILE_HEIGHT: Pixels = px(142.);
+/// Vide entre deux rangées de la grille.
+pub const TILE_GAP: f32 = 6.;
 
 /// Fichiers glissés. La liste est remplie au début du geste, pas à chaque image affichée.
 #[derive(Clone)]
@@ -223,12 +225,16 @@ impl Render for Browser {
                     .w_full()
                     .overflow_hidden()
                     .on_key_down(cx.listener(Self::type_to_filter))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| (this.hit, this.swept) = (false, false)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             this.focus.focus(window, cx);
-                            if !std::mem::take(&mut this.hit) && !event.modifiers.modified() {
-                                this.select_none(cx);
+                            if !std::mem::take(&mut this.hit) {
+                                this.start_lasso(event, cx);
+                                if !event.modifiers.modified() {
+                                    this.select_none(cx);
+                                }
                             }
                         }),
                     )
@@ -291,6 +297,7 @@ impl Render for Browser {
                         .absolute()
                         .size_full(),
                     )
+                    .children(self.lasso_layer(p, cx))
                     .context_menu(move |menu, window, cx| match this.upgrade() {
                         Some(browser) => crate::menus::files(menu, &browser, window, cx),
                         None => menu,
@@ -563,7 +570,6 @@ impl Browser {
     fn item(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = palette(cx);
         let selected = self.selected.contains(&entry.path);
-        let dragged = Dragged::row(cx.weak_entity(), entry.path.clone());
         div()
             .id(("element", at))
             .relative()
@@ -573,8 +579,11 @@ impl Browser {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.hit = true;
                     let known = this.at(at).is_some_and(|e| this.selected.contains(&e.path));
+                    // À côté du nom d'un élément pas encore choisi, tirer sélectionne au lieu de déplacer.
+                    if !std::mem::replace(&mut this.hit, true) && !known {
+                        this.start_lasso(event, cx);
+                    }
                     if !known && !event.modifiers.modified() {
                         this.click(at, event.modifiers, cx);
                     }
@@ -583,14 +592,27 @@ impl Browser {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.click_right(at, cx)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let keys = event.modifiers();
+                if this.swept {
+                    return;
+                }
                 if event.click_count() == 2 && !keys.modified() {
                     this.open(at, window, cx);
                 } else if keys.modified() || this.selected.len() > 1 {
                     this.click(at, keys, cx);
                 }
             }))
-            .when(entry.origin.is_none(), |item| item.on_drag(dragged, |dragged, _, _, cx| dragged.start(cx)))
+            .when(selected && self.lasso.is_none() && entry.origin.is_none(), |item| {
+                item.on_drag(Dragged::row(cx.weak_entity(), entry.path.clone()), |dragged, _, _, cx| dragged.start(cx))
+            })
             .when(entry.is_dir() && entry.origin.is_none(), |item| item.drop_into(entry.path.clone(), cx))
+    }
+
+    /// L'icône ou le nom : la prise par laquelle un élément se glisse sans être déjà choisi.
+    pub fn grip(&self, id: &'static str, path: &Path, part: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dragged = Dragged::row(cx.weak_entity(), path.to_path_buf());
+        part.id(id)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.hit = true))
+            .when(self.place != Place::Bin, |part| part.on_drag(dragged, |dragged, _, _, cx| dragged.start(cx)))
     }
 
     fn name(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -610,7 +632,8 @@ impl Browser {
                 .child(Input::new(input).xsmall())
                 .into_any_element();
         }
-        div().flex_1().min_w_0().truncate().child(entry.name.clone()).into_any_element()
+        let name = self.grip("nom", &entry.path, div().min_w_0().truncate().child(entry.name.clone()), cx);
+        div().flex_1().min_w_0().flex().child(name).into_any_element()
     }
 
     fn row(&mut self, at: usize, full: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -634,6 +657,7 @@ impl Browser {
                 ext => ext.to_uppercase(),
             }
         };
+        let picture = self.picture(&entry, px(20.), cx);
         let row = self
             .item(at, &entry, cx)
             .size_full()
@@ -653,7 +677,7 @@ impl Browser {
                     .gap(px(9.))
                     .flex()
                     .items_center()
-                    .child(div().flex_none().child(self.picture(&entry, px(20.), cx)))
+                    .child(self.grip("icone", &entry.path, div().flex_none().child(picture), cx))
                     .child(self.name(&entry, cx))
                     .when(entry.link, |name| name.child(mark(IconName::Link, "Lien", p.ink3)))
                     .when(entry.cloud, |name| name.child(mark(IconName::Cloud, "En ligne seulement", p.ink3)))
@@ -750,12 +774,15 @@ impl Browser {
         let label = if renaming {
             self.name(&entry, cx)
         } else {
-            div().w_full().text_center().line_clamp(2).line_height(px(16.)).child(entry.name.clone()).into_any_element()
+            let label = div().max_w_full().text_center().line_clamp(2).line_height(px(16.)).child(entry.name.clone());
+            self.grip("nom", &entry.path, label, cx).into_any_element()
         };
+        let picture = div().size(px(84.)).flex_none().flex().items_center().justify_center();
+        let picture = picture.child(self.picture(&entry, px(84.), cx));
         Some(
             self.item(at, &entry, cx)
                 .w(px(TILE_WIDTH))
-                .h(TILE_HEIGHT - px(6.))
+                .h(TILE_HEIGHT - px(TILE_GAP))
                 .flex_none()
                 .p_2()
                 .gap_2()
@@ -767,11 +794,7 @@ impl Browser {
                 .when(self.cursor == Some(at), |tile| {
                     tile.child(div().absolute().left(px(6.)).top(px(6.)).size(px(8.)).rounded_full().bg(p.fil))
                 })
-                .child(div().size(px(84.)).flex_none().flex().items_center().justify_center().child(self.picture(
-                    &entry,
-                    px(84.),
-                    cx,
-                )))
+                .child(self.grip("icone", &entry.path, picture, cx))
                 .child(label)
                 .into_any_element(),
         )

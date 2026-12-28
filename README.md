@@ -51,7 +51,7 @@ ce sont des planètes à l'échelle, rayées aux couleurs de leurs types de fich
 entre, cliquer sur le soleil remonte. Choisir d'un côté montre de l'autre, et un clic sur un type éteint
 tous les autres. Pour un disque entier, une jauge autour du soleil montre la place utilisée sur sa taille totale.
 
-« Carte » remplace les planètes par une carte à la WinDirStat, où chaque fichier a une surface
+« Masquer » ferme cette partie du bas. « Carte » remplace les planètes par une carte à la WinDirStat, où chaque fichier a une surface
 proportionnelle à sa taille. « Plus gros fichiers » en donne la liste.
 
 ![La carte : chaque fichier a une surface proportionnelle à sa taille](assets/captures/carte.png)
@@ -94,6 +94,7 @@ l'espace » garde l'arborescence et la carte.
 
 - onglets et deux volets, rouverts comme on les a laissés ;
 - quatre vues : liste, grille avec miniatures, colonnes, espace ;
+- sélection de plusieurs fichiers en gardant le clic gauche appuyé ;
 - aperçu des images, du texte coloré et des dossiers, en grand avec la barre d'espace ;
 - étagère (`Ctrl+E`) où poser des fichiers le temps de changer de dossier ;
 - renommage de plusieurs fichiers avec le résultat affiché avant d'agir ;
@@ -168,7 +169,7 @@ Réglages et fil sont dans `%LOCALAPPDATA%\Ariane`. Rien n'est envoyé sur Inter
   entier prend plus longtemps qu'avec WizTree.
 - Un fichier présent sous plusieurs noms (liens physiques, nombreux dans `C:\Windows`) est compté à chaque nom.
 - Le ménage ne touche ni aux dossiers de Windows, ni à ce qui demande les droits administrateur.
-- Pas encore : serveurs SFTP, archives ouvertes comme des dossiers, étiquettes, sélection au lasso.
+- Pas encore : serveurs SFTP, archives ouvertes comme des dossiers, étiquettes.
 - `Win+E` peut ouvrir Ariane, mais un dossier ouvert depuis une autre application s'ouvre toujours dans
   l'Explorateur.
 

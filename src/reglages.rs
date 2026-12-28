@@ -42,6 +42,8 @@ pub struct Settings {
     pub view: View,
     /// Dans la vue Espace, des planètes plutôt que la carte.
     pub planets: bool,
+    /// Dans la vue Espace, les planètes ou la carte sous l'arborescence.
+    pub overview: bool,
     pub sort: Sort,
     pub pins: Vec<PathBuf>,
     /// Les premiers pas ont été vus.
@@ -61,6 +63,7 @@ impl Default for Settings {
             panel: true,
             view: View::List,
             planets: true,
+            overview: true,
             sort: Sort::default(),
             pins: Vec::new(),
             welcomed: false,

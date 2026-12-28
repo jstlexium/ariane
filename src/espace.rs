@@ -27,7 +27,7 @@ use crate::theme::{gauge, kind_color, kind_tint, palette};
 use crate::views::{Dragged, DropTarget as _, count, grouped, segment, segments};
 use crate::*;
 
-const LINE: Pixels = px(28.);
+pub const LINE: Pixels = px(28.);
 /// En dessous, les types de fichiers n'ont plus la place d'être à côté de l'arborescence.
 const WIDE: f32 = 760.;
 const CRUMBS: Pixels = px(38.);
@@ -51,6 +51,10 @@ impl Map {
     pub fn new(survey: Survey, took: Duration, planets: bool) -> Map {
         let (tree, chart) = (Tree::new(&survey.root), Chart::new(&survey.types, planets));
         Map { survey, took, tree, chart, biggest: false, scrolls: Default::default() }
+    }
+
+    pub fn shown_tree(&self) -> Option<&Tree> {
+        (!self.biggest).then_some(&self.tree)
     }
 
     /// Une nouvelle mesure du même dossier : les plis, le tri et le zoom restent.
@@ -244,26 +248,32 @@ impl Browser {
         };
         let tables = div().size_full().rounded(px(11.)).overflow_hidden();
         let tables = tables.bg(p.surface).border_1().border_color(p.line).child(top);
-        let overview = div().relative().size_full().child(self.space_map(cx)).children(self.crumbs(cx));
+        let tables = div().size_full().px_2().pb_1().child(tables);
+        let parts = if Settings::get(cx).overview {
+            let overview = div().relative().size_full().child(self.space_map(cx)).children(self.crumbs(cx));
+            v_resizable("espace")
+                .child(resizable_panel().size(px(self.map_area.h * 0.42)).child(tables))
+                .child(resizable_panel().child(overview))
+                .into_any_element()
+        } else {
+            tables.into_any_element()
+        };
         let view = div()
             .size_full()
             .flex()
             .flex_col()
             // Un clic à côté des lignes ne vide pas la sélection.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.hit = true))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if !std::mem::replace(&mut this.hit, true) {
+                        this.start_lasso(event, cx);
+                    }
+                }),
+            )
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, _| this.hit = true))
             .children(self.space_bar(cx))
-            .child(
-                div().flex_1().min_h_0().w_full().child(
-                    v_resizable("espace")
-                        .child(
-                            resizable_panel()
-                                .size(px(self.map_area.h * 0.42))
-                                .child(div().size_full().px_2().pb_1().child(tables)),
-                        )
-                        .child(resizable_panel().child(overview)),
-                ),
-            );
+            .child(div().flex_1().min_h_0().w_full().child(parts));
         sky(view, p, cx)
     }
 
@@ -316,6 +326,14 @@ impl Browser {
             false,
             cx,
         ));
+        let hide = segments(p).bg(p.raised).child(
+            segment("Masquer", IconName::PanelBottomClose, Some("Masquer"), false, p).on_click(cx.listener(
+                |_, _, _, cx| {
+                    Settings::change(cx, |settings| settings.overview = false);
+                    cx.notify();
+                },
+            )),
+        );
         Some(
             div()
                 .absolute()
@@ -329,7 +347,8 @@ impl Browser {
                 .flex()
                 .items_center()
                 .child(div().flex_1().min_w_0().flex().items_center().children(steps))
-                .when(!Settings::get(cx).performance, |bar| bar.child(choices)),
+                .when(!Settings::get(cx).performance, |bar| bar.child(choices))
+                .child(hide),
         )
     }
 
@@ -373,6 +392,13 @@ impl Browser {
                 )))
                 .child(div().flex_1().min_w_0().truncate().text_color(p.ink2).child(text))
                 .when(self.map_scanning, |bar| bar.child(Spinner::new().xsmall().color(p.accent)))
+                .when(!Settings::get(cx).overview, |bar| {
+                    let show = segment("Vue du disque", IconName::PanelBottomOpen, Some("Vue du disque"), false, p);
+                    bar.child(segments(p).child(show.on_click(cx.listener(|_, _, _, cx| {
+                        Settings::change(cx, |settings| settings.overview = true);
+                        cx.notify();
+                    }))))
+                })
                 .child(
                     segments(p).child(
                         segment("Mesurer à nouveau", IconName::RefreshCw, None, false, p)
@@ -468,6 +494,15 @@ impl Browser {
         let number =
             |width: f32, text: String| div().w(px(width)).flex_none().text_right().text_color(p.ink2).child(text);
         let color = kind_tint(LEVELS[branch.depth % LEVELS.len()], true);
+        let label = div().min_w_0().gap(px(6.)).flex().items_center().child(icon).child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_middle()
+                .when(branch.crumbs, |name| name.text_color(p.ink3))
+                .child(branch.name.clone()),
+        );
         let row = div()
             .id(("branche", at))
             .relative()
@@ -505,16 +540,11 @@ impl Browser {
                                     .child(Icon::new(icon).size(px(14.)))
                             }),
                     )
-                    .child(icon)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis_middle()
-                            .when(branch.crumbs, |name| name.text_color(p.ink3))
-                            .child(branch.name.clone()),
-                    ),
+                    .child(if branch.crumbs {
+                        label.into_any_element()
+                    } else {
+                        self.grip("prise", &path, label, cx).into_any_element()
+                    }),
             )
             .child(
                 div()
@@ -554,9 +584,14 @@ impl Browser {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let known = this.selected.contains(&left);
+                    let held = std::mem::replace(&mut this.hit, true) || known;
                     // Une ligne déjà choisie le reste : elle va peut-être partir avec les autres.
-                    if event.modifiers.control || !this.selected.contains(&left) {
+                    if event.modifiers.control || !known {
                         this.pick(&left, event.modifiers.control, cx);
+                    }
+                    if !held {
+                        this.start_lasso(event, cx);
                     }
                 }),
             )
@@ -569,6 +604,9 @@ impl Browser {
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if this.swept {
+                    return;
+                }
                 if event.click_count() == 2 && folder {
                     this.toggle_branch(&double, cx);
                 } else if event.click_count() == 2 {
@@ -577,7 +615,9 @@ impl Browser {
                     this.pick(&single, false, cx);
                 }
             }))
-            .on_drag(Dragged::row(cx.weak_entity(), path.clone()), |dragged, _, _, cx| dragged.start(cx))
+            .when(selected && self.lasso.is_none(), |row| {
+                row.on_drag(Dragged::row(cx.weak_entity(), path.clone()), |dragged, _, _, cx| dragged.start(cx))
+            })
             .when(folder, |row| row.drop_into(path, cx));
         Some(line.child(row).into_any_element())
     }
