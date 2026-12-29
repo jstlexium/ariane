@@ -1,5 +1,6 @@
 //! Tout ce qu'Ariane sait faire sans interface : lire, trier, chercher, renommer, copier, annuler.
 
+pub mod archives;
 pub mod astres;
 pub mod doublons;
 pub mod entree;

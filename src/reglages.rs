@@ -45,6 +45,8 @@ pub struct Settings {
     /// Dans la vue Espace, les planètes ou la carte sous l'arborescence.
     pub overview: bool,
     pub sort: Sort,
+    /// Tri dans les dossiers personnels (Documents, Images…) et ce qu'ils contiennent.
+    pub personal_sort: Sort,
     /// Dans la vue Espace, un ciel de nuit plutôt que le fond d'Ariane.
     pub sky: bool,
     pub pins: Vec<PathBuf>,
@@ -68,6 +70,7 @@ impl Default for Settings {
             overview: true,
             // Ce qui vient d'arriver se voit en premier.
             sort: Sort { key: SortKey::Modified, descending: true },
+            personal_sort: Sort { key: SortKey::Kind, descending: false },
             sky: true,
             pins: Vec::new(),
             welcomed: false,

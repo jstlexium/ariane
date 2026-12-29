@@ -95,6 +95,10 @@ l'espace » garde l'arborescence et la carte.
 - onglets et deux volets, rouverts comme on les a laissés ;
 - quatre vues : liste, grille avec miniatures, colonnes, espace ;
 - le plus récent en haut, dossiers et fichiers mêlés, ou un autre tri d'un clic sur une colonne ;
+- Documents, Images, Téléchargements et les autres dossiers personnels rangés par type, puis par nom : dossiers, images, vidéos,
+  documents… ;
+- dans la liste, un clic déplie un dossier sur place, un double-clic y entre ;
+- avec WinRAR installé, entrer dans une archive d'un double-clic, l'extraire ou compresser en ZIP au clic droit ;
 - sélection de plusieurs fichiers en gardant le clic gauche appuyé ;
 - aperçu des images, du texte coloré et des dossiers, en grand avec la barre d'espace ;
 - étagère (`Ctrl+E`) où poser des fichiers le temps de changer de dossier ;
@@ -170,7 +174,7 @@ Réglages et fil sont dans `%LOCALAPPDATA%\Ariane`. Rien n'est envoyé sur Inter
   entier prend plus longtemps qu'avec WizTree.
 - Un fichier présent sous plusieurs noms (liens physiques, nombreux dans `C:\Windows`) est compté à chaque nom.
 - Le ménage ne touche ni aux dossiers de Windows, ni à ce qui demande les droits administrateur.
-- Pas encore : serveurs SFTP, archives ouvertes comme des dossiers, étiquettes.
+- Pas encore : serveurs SFTP, étiquettes.
 - `Win+E` peut ouvrir Ariane, mais un dossier ouvert depuis une autre application s'ouvre toujours dans
   l'Explorateur.
 

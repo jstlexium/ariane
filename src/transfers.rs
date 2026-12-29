@@ -31,6 +31,8 @@ struct Running {
     label: String,
     undoing: bool,
     heavy: bool,
+    /// WinRAR travaille seul : on peut l'arrêter, pas le suspendre.
+    pausable: bool,
     control: Arc<Control>,
     started: Instant,
     /// Octets par seconde, lissés, et la dernière mesure.
@@ -88,6 +90,7 @@ impl Transfers {
             label: job.label(),
             undoing: knot.is_some(),
             heavy: heavy(&job),
+            pausable: !matches!(job, Job::Extract(_) | Job::Unpack(_) | Job::Zip { .. }),
             control: control.clone(),
             started: now,
             pace: 0.,
@@ -204,7 +207,7 @@ impl Render for Transfers {
                         .child(div().h_full().rounded(px(3.)).bg(p.ink2).w(relative(share))),
                 )
                 .child(div().w(px(250.)).flex_none().text_color(p.ink2).truncate().child(detail))
-                .child({
+                .children(running.pausable.then(|| {
                     let (icon, name) =
                         if paused { (IconName::Play, "Reprendre") } else { (IconName::Pause, "Mettre en pause") };
                     icon_button(("pause", running.id), icon, name, paused, cx).on_click(cx.listener(
@@ -213,7 +216,7 @@ impl Render for Transfers {
                             cx.notify();
                         },
                     ))
-                })
+                }))
                 .child(
                     icon_button(("arret", running.id), IconName::X, "Arrêter", false, cx)
                         .on_click(move |_, _, _| stop.stop.stop()),

@@ -1,5 +1,6 @@
 //! Menus du clic droit.
 
+use ariane_core::entree::Kind;
 use ariane_core::win;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -86,14 +87,23 @@ pub fn files(menu: PopupMenu, browser: &Entity<Browser>, _: &mut Window, cx: &mu
     }
     let folders = chosen.iter().any(|entry| entry.is_dir());
     let many = chosen.len() > 1;
+    let archives = chosen.iter().all(|entry| entry.kind == Kind::Archive);
+    let winrar = win::winrar().is_some();
     let menu = menu.item(item("Ouvrir", IconName::CornerDownLeft, Box::new(Open)));
     let menu = if folders {
         menu.item(item("Ouvrir dans un nouvel onglet", IconName::SquarePlus, Box::new(OpenInTab)))
     } else {
         menu.item(item("Aperçu en grand", IconName::Eye, Box::new(Look)))
     };
-    menu.separator()
-        .item(item("Couper", IconName::Scissors, Box::new(CutFiles)))
+    let menu = menu.separator();
+    let menu = if winrar && archives {
+        menu.item(item("Extraire dans un dossier", IconName::FolderOpen, Box::new(Extract)))
+    } else {
+        menu
+    };
+    let menu =
+        if winrar { menu.item(item("Compresser en ZIP", IconName::Package, Box::new(Zip))).separator() } else { menu };
+    menu.item(item("Couper", IconName::Scissors, Box::new(CutFiles)))
         .item(item("Copier", IconName::Copy, Box::new(CopyFiles)))
         .item(item("Coller", IconName::ClipboardPaste, Box::new(PasteFiles)).disabled(!can_paste))
         .item(item("Copier le chemin", IconName::Link, Box::new(CopyPath)))

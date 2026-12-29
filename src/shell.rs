@@ -7,7 +7,7 @@ use ariane_core::entree::{Kind, human_date, human_size};
 use ariane_core::fil::{self, Fil, Knot};
 use ariane_core::menage::Places;
 use ariane_core::ops::{self, Clash, Job};
-use ariane_core::win;
+use ariane_core::{archives, win};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -240,7 +240,9 @@ impl Shell {
             .iter()
             .map(|pane| {
                 let tabs = pane.tabs.iter().map(|tab| tab.read(cx)).filter(|tab| tab.place != Place::Settings);
-                tabs.map(|tab| tab.folder().unwrap_or(Path::new("")).into()).collect()
+                // Une archive ouverte est effacée un jour ou l'autre : on garde le dossier où elle est rangée.
+                let kept = |dir| archives::steps(dir).find(|step| !archives::inside(step)).unwrap_or_default();
+                tabs.map(|tab| tab.folder().map(kept).unwrap_or_default()).collect()
             })
             .collect();
         Settings::change(cx, |settings| settings.tabs = tabs);
@@ -257,7 +259,7 @@ impl Shell {
         match event {
             Event::Moved => {
                 self.remember_tabs(cx);
-                if let Some(path) = browser.read(cx).folder().map(Path::to_path_buf) {
+                if let Some(path) = browser.read(cx).folder().filter(|p| !archives::inside(p)).map(Path::to_path_buf) {
                     let places = cx.global_mut::<Lieux>();
                     places.visits.add(&path, ops::now());
                     let _ = fil::save(VISITS, &places.visits);
@@ -338,6 +340,13 @@ impl Shell {
             });
             self.offer = Some((id, hide));
         }
+        if let Job::Unpack(archive) = job
+            && report.errors.is_empty()
+            && !report.stopped
+            && let Ok(place) = archives::place(archive)
+        {
+            self.go(place, window, cx);
+        }
         if let Err(error) = fil::save(FIL, &self.fil) {
             window.push_notification(Notification::error(format!("Le fil n’a pas pu être enregistré : {error}")), cx);
         }
@@ -369,6 +378,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // D'une archive ouverte on ne sort que des copies.
+        let copy = copy || paths.iter().any(|path| archives::inside(path));
         if !copy {
             paths.retain(|path| path.parent() != Some(&dest));
         }
@@ -530,6 +541,7 @@ impl Shell {
 
     fn put(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.chosen(cx);
+        let cut = cut && !paths.iter().any(|path| archives::inside(path));
         if !paths.is_empty()
             && let Err(error) = win::clipboard_put(&paths, cut)
         {
@@ -773,6 +785,9 @@ impl Shell {
         // Sorti de la fenêtre : Windows prend le relais, vers n'importe quelle application.
         let paths = event.drag(cx).paths();
         cx.stop_active_drag(window);
+        for browser in self.browsers() {
+            browser.update(cx, |browser, _| browser.release(&paths));
+        }
         let (send, receive) = async_channel::bounded(1);
         win::drag_out(paths, win::current_thread(), move || {
             let _ = send.send_blocking(());
@@ -1570,6 +1585,20 @@ impl Render for Shell {
             });
             NewFolder => |this, _, cx| this.create(false, cx);
             NewFile => |this, _, cx| this.create(true, cx);
+            Extract => |this, _, cx| {
+                let browser = this.browser().read(cx);
+                let archives = browser.chosen().into_iter().filter(|e| e.kind == Kind::Archive && e.origin.is_none());
+                let paths: Vec<_> = archives.map(|e| e.path.clone()).collect();
+                if !paths.is_empty() {
+                    this.run(Job::Extract(paths), cx);
+                }
+            };
+            Zip => |this, _, cx| {
+                let sources = this.chosen(cx);
+                if let Some(to) = ops::zip_name(&sources) {
+                    this.run(Job::Zip { sources, to }, cx);
+                }
+            };
             Undo => |this, window, cx| {
                 this.fil = fil::load(FIL);
                 this.flip(this.fil.to_undo().cloned(), window, cx)

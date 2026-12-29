@@ -188,7 +188,14 @@ pub fn compare(a: &Entry, b: &Entry, sort: Sort, size: impl Fn(&Entry) -> u64) -
     let by_key = match sort.key {
         SortKey::Name => natural(&a.name, &b.name),
         SortKey::Modified => a.date().cmp(&b.date()),
-        SortKey::Kind => a.kind.cmp(&b.kind).then_with(|| a.extension().cmp(b.extension())),
+        SortKey::Kind => {
+            // Images, vidéos et sons se suivent par nom ; les autres restent groupés par format : docx, pdf…
+            let ext = |e: &Entry| match e.kind {
+                Kind::Image | Kind::Video | Kind::Audio => String::new(),
+                _ => e.extension().to_ascii_lowercase(),
+            };
+            a.kind.cmp(&b.kind).then_with(|| ext(a).cmp(&ext(b)))
+        }
         SortKey::Size => size(a).cmp(&size(b)),
     };
     let by_key = if sort.descending { by_key.reverse() } else { by_key };
@@ -310,5 +317,18 @@ mod tests {
         entries.sort_by(|a, b| compare(a, b, Sort { key: SortKey::Modified, descending: true }, |e| e.size));
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["copie.png", "dossier", "ancien.txt"]);
+    }
+
+    #[test]
+    fn by_kind_groups_folders_images_then_documents_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["c.docx", "b.DOCX", "a.pdf", "e.jpg", "d.png", "f.JPG"] {
+            std::fs::write(dir.path().join(name), b"").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("z")).unwrap();
+        let mut entries = read_dir(dir.path()).unwrap();
+        entries.sort_by(|a, b| compare(a, b, Sort { key: SortKey::Kind, descending: false }, |e| e.size));
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["z", "d.png", "e.jpg", "f.JPG", "b.DOCX", "c.docx", "a.pdf"]);
     }
 }

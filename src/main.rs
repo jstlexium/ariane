@@ -82,6 +82,8 @@ commands! {
     Erase, "Supprimer définitivement", "shift-delete", true;
     NewFolder, "Nouveau dossier", "ctrl-shift-n", false;
     NewFile, "Nouveau fichier", "ctrl-n", false;
+    Extract, "Extraire dans un dossier", "", true;
+    Zip, "Compresser en ZIP", "", true;
     Undo, "Annuler la dernière action", "ctrl-z", true;
     Redo, "Rétablir", "ctrl-y", true;
     History, "Voir le fil des actions", "ctrl-j", false;
@@ -217,6 +219,7 @@ fn main() {
             }
         })
         .detach();
+        cx.background_spawn(async { ariane_core::archives::clean() }).detach();
         // Clés branchées, disques montés : l'état des disques est relu de temps en temps.
         cx.spawn(async move |cx| {
             loop {

@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use ariane_core::archives;
 use ariane_core::entree::{Entry, Kind, SortKey, human_date, human_size};
 use ariane_core::git::Change;
 use ariane_core::tailles::Rect;
@@ -383,10 +384,9 @@ impl Browser {
         let p = palette(cx);
         let deepest =
             if self.trail.as_os_str().is_empty() { self.folder().unwrap_or(Path::new("")) } else { &self.trail };
-        let mut stops: Vec<Place> = deepest
-            .ancestors()
+        let mut stops: Vec<Place> = archives::steps(deepest)
             .filter(|a| !a.as_os_str().is_empty())
-            .map(|a| Place::Folder(a.into()))
+            .map(Place::Folder)
             .chain([Place::Home])
             .collect();
         if matches!(self.place, Place::Bin | Place::Settings) {
@@ -519,7 +519,7 @@ impl Browser {
                     .text_size(px(12.))
                     // Trier ne vide pas la sélection.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(header(SortKey::Name, "Nom", cx).flex_1().pl(px(26.)))
+                    .child(header(SortKey::Name, "Nom", cx).flex_1().pl(px(if self.unfolds() { 49. } else { 26. })))
                     .when(date, |row| {
                         row.child(header(SortKey::Modified, if bin { "Supprimé" } else { "Date" }, cx).w(px(140.)))
                     })
@@ -597,8 +597,14 @@ impl Browser {
                 }
                 if event.click_count() == 2 && !keys.modified() {
                     this.open(at, window, cx);
-                } else if keys.modified() || this.selected.len() > 1 {
+                    return;
+                }
+                if keys.modified() || this.selected.len() > 1 {
                     this.click(at, keys, cx);
+                }
+                // Le premier clic d'un double-clic déplie aussi : attendre le second rendrait chaque clic lent.
+                if event.click_count() == 1 && !keys.modified() {
+                    this.toggle_fold(at, cx);
                 }
             }))
             .when(selected && self.lasso.is_none() && entry.origin.is_none(), |item| {
@@ -658,6 +664,13 @@ impl Browser {
             }
         };
         let picture = self.picture(&entry, px(20.), cx);
+        let unfolds = full && self.unfolds();
+        let below = self.folder().filter(|_| unfolds).and_then(|dir| entry.path.strip_prefix(dir).ok());
+        let depth = below.map_or(0, |below| below.components().count().saturating_sub(1));
+        let fold = entry.is_dir().then(|| {
+            let open = self.unfolded.contains(&entry.path);
+            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.))
+        });
         let row = self
             .item(at, &entry, cx)
             .size_full()
@@ -677,6 +690,10 @@ impl Browser {
                     .gap(px(9.))
                     .flex()
                     .items_center()
+                    .when(unfolds, |name| {
+                        name.pl(px(20. * depth as f32))
+                            .child(div().w(px(14.)).flex_none().text_color(p.ink3).children(fold))
+                    })
                     .child(self.grip("icone", &entry.path, div().flex_none().child(picture), cx))
                     .child(self.name(&entry, cx))
                     .when(entry.link, |name| name.child(mark(IconName::Link, "Lien", p.ink3)))

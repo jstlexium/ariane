@@ -590,6 +590,12 @@ pub fn terminal(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// shortcut: seulement à sa place habituelle, lire `App Paths` si quelqu'un l'installe ailleurs.
+pub fn winrar() -> Option<PathBuf> {
+    let folder = std::env::var_os("ProgramFiles")?;
+    Some(Path::new(&folder).join(r"WinRAR\WinRAR.exe")).filter(|program| program.is_file())
+}
+
 /// Windows 11 récent n'écoute plus la clé qui choisissait le programme de `Win+E`. L'Explorateur
 /// lâche donc le raccourci (`DisabledHotkeys`), et un petit processus d'Ariane, lancé avec la
 /// session, le réserve à sa place. Il n'écoute pas le clavier : Windows ne lui signale que `Win+E`.
@@ -1042,7 +1048,13 @@ pub fn drag_out(paths: Vec<PathBuf>, ui_thread: u32, done: impl FnOnce() + Send 
             // Le geste a commencé dans la fenêtre : ce fil doit partager l'état de la souris.
             let _ = AttachThreadInput(GetCurrentThreadId(), ui_thread, true);
             if let Ok(data) = shell_object::<IDataObject>(&paths, &BHID_DataObject) {
-                let _ = SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                // D'une archive ouverte on ne sort que des copies.
+                let effects = if paths.iter().any(|path| crate::archives::inside(path)) {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+                };
+                let _ = SHDoDragDrop(None, &data, None, effects);
             }
             let _ = AttachThreadInput(GetCurrentThreadId(), ui_thread, false);
             OleUninitialize();

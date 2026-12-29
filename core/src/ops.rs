@@ -1,7 +1,9 @@
 //! Le moteur : toute modification du disque passe ici, sans jamais écraser en silence,
 //! et rend les étapes qui permettent de revenir en arrière.
 
+use std::ffi::OsStr;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -9,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Stop, doublons, win};
+use crate::{Stop, archives, doublons, win};
 
 /// Une chose faite, avec ce qu'il faut pour la défaire.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,7 +48,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Stamp {
+    pub(crate) fn of(path: &Path) -> Stamp {
         let mut stamp = Stamp::default();
         stamp.add(path);
         stamp
@@ -100,6 +102,15 @@ pub enum Job {
     Rename(Vec<(PathBuf, PathBuf)>),
     NewFolder(PathBuf),
     NewFile(PathBuf),
+    /// Chaque archive dans un dossier neuf à côté d'elle, avec WinRAR.
+    Extract(Vec<PathBuf>),
+    /// `to` est l'archive à créer, avec WinRAR.
+    Zip {
+        sources: Vec<PathBuf>,
+        to: PathBuf,
+    },
+    /// Déplie une archive dans les données d'Ariane, pour y entrer.
+    Unpack(PathBuf),
     Undo {
         label: String,
         steps: Vec<Step>,
@@ -126,6 +137,9 @@ impl Job {
             },
             Job::NewFolder(path) => format!("Créer le dossier « {} »", name(path)),
             Job::NewFile(path) => format!("Créer « {} »", name(path)),
+            Job::Extract(archives) => format!("Extraire {}", some(archives)),
+            Job::Unpack(archive) => format!("Ouvrir « {} »", name(archive)),
+            Job::Zip { sources, to } => format!("Compresser {} dans « {} »", some(sources), name(to)),
             Job::Undo { label, .. } => label.clone(),
         }
     }
@@ -138,8 +152,27 @@ impl Job {
                 pairs.iter().map(|(from, _)| from.clone()).collect()
             }
             Job::Undo { steps, .. } => steps.iter().filter_map(|step| step.arrival().map(Path::to_path_buf)).collect(),
-            Job::Copy { .. } | Job::NewFolder(_) | Job::NewFile(_) => Vec::new(),
+            Job::Copy { .. }
+            | Job::NewFolder(_)
+            | Job::NewFile(_)
+            | Job::Extract(_)
+            | Job::Unpack(_)
+            | Job::Zip { .. } => Vec::new(),
         }
+    }
+
+    /// Ce que ce travail changerait dans une archive ouverte : le changement n'arriverait jamais dans l'archive.
+    fn inside_archive(&self) -> Option<PathBuf> {
+        let arriving = match self {
+            Job::Copy { dest: path, .. }
+            | Job::Move { dest: path, .. }
+            | Job::NewFolder(path)
+            | Job::NewFile(path)
+            | Job::Zip { to: path, .. } => std::slice::from_ref(path),
+            Job::Extract(paths) => paths,
+            _ => &[],
+        };
+        self.leaving().iter().chain(arriving).find(|path| archives::inside(path)).cloned()
     }
 }
 
@@ -180,6 +213,11 @@ pub fn clashes(sources: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
 /// `verify` relit chaque copie et compare son empreinte BLAKE3 à l'original.
 pub fn run(job: &Job, verify: bool, control: &Control) -> Report {
     let mut worker = Worker { control, verify, report: Report::default(), copied: Vec::new() };
+    if let Some(path) = job.inside_archive() {
+        let refusal = "Une archive ouverte ne se modifie pas : extrais-la d’abord dans un dossier";
+        worker.report.errors.push((path, refusal.into()));
+        return worker.report;
+    }
     match job {
         Job::Copy { sources, dest, clash } => worker.transfer_all(sources, dest, *clash, false),
         Job::Move { sources, dest, clash } => worker.transfer_all(sources, dest, *clash, true),
@@ -216,6 +254,21 @@ pub fn run(job: &Job, verify: bool, control: &Control) -> Report {
         Job::Rename(moves) => worker.rename(moves),
         Job::NewFolder(path) => worker.create(path, |path| std::fs::create_dir(path)),
         Job::NewFile(path) => worker.create(path, |path| std::fs::File::create_new(path).map(drop)),
+        Job::Extract(archives) => worker.each(archives, |path| path, |worker, path| worker.extract(path)),
+        Job::Unpack(archive) => {
+            worker.each(
+                std::slice::from_ref(archive),
+                |path| path,
+                |worker, path| {
+                    if let Err(error) = worker.unpack(path) {
+                        worker.fail(path, error);
+                    }
+                },
+            );
+        }
+        Job::Zip { sources, to } => {
+            worker.each(std::slice::from_ref(to), |path| path, |worker, to| worker.zip(sources, to));
+        }
         Job::Undo { steps, .. } => worker.undo(steps),
     }
     worker.report.stopped = control.stop.stopped();
@@ -276,6 +329,99 @@ impl Worker<'_> {
 
     fn created(&mut self, path: &Path) {
         self.report.steps.push(Step::Created { path: path.into(), stamp: Stamp::of(path) });
+    }
+
+    fn extract(&mut self, archive: &Path) {
+        let to = free_name(&archive.with_file_name(stem(archive)));
+        let done = readable(archive).and_then(|()| std::fs::create_dir(&to)).and_then(|()| self.unrar(archive, &to));
+        // Ce qui est sorti d'une archive abîmée reste ; un dossier vide n'apporte rien.
+        if done.is_ok() || std::fs::remove_dir(&to).is_err() && exists(&to) {
+            self.created(&to);
+        }
+        if let Err(error) = done {
+            self.fail(archive, error);
+        }
+    }
+
+    fn unrar(&self, archive: &Path, to: &Path) -> io::Result<()> {
+        self.winrar(to, &["x".as_ref(), archive.as_os_str()])
+    }
+
+    fn unpack(&self, archive: &Path) -> io::Result<()> {
+        readable(archive)?;
+        let to = archives::place(archive)?;
+        if exists(&to) {
+            archives::touch(&to);
+            return Ok(());
+        }
+        // Le vrai nom n'apparaît qu'une fois tout déplié.
+        let part = to.with_file_name(format!("{}.part", std::process::id()));
+        let _ = std::fs::remove_dir_all(&part);
+        std::fs::create_dir_all(&part)?;
+        let done = self
+            .unrar(archive, &part)
+            .and_then(|()| archives::sign(archive, &part))
+            .and_then(|()| win::move_file(&part, &to));
+        if done.is_err() {
+            let _ = std::fs::remove_dir_all(&part);
+            let _ = to.parent().map(std::fs::remove_dir);
+        }
+        done
+    }
+
+    fn zip(&mut self, sources: &[PathBuf], to: &Path) {
+        // WinRAR écrit à part : un arrêt ne laisse aucun reste sous le vrai nom.
+        let part = free_name(&to.with_file_name(format!(".ariane-{}.part", std::process::id())));
+        let done = sources.iter().try_for_each(|source| readable(source)).and_then(|()| {
+            std::fs::create_dir(&part)?;
+            // Par une liste : une grande sélection dépasserait la longueur d'une commande.
+            let list: Vec<u8> = sources
+                .iter()
+                .flat_map(|source| source.as_os_str().encode_wide().chain([13, 10]))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            std::fs::write(part.join("liste.txt"), list)?;
+            let args = ["a", "-afzip", "-r0", "-ep1", "-scul", "a.zip", "@liste.txt"];
+            self.winrar(&part, &args.map(OsStr::new))?;
+            win::move_file(&part.join("a.zip"), to)
+        });
+        let _ = std::fs::remove_dir_all(&part);
+        match done {
+            Ok(()) => self.created(to),
+            Err(error) => self.fail(to, error),
+        }
+    }
+
+    /// `-cfg-` écarte le profil de l'utilisateur, qui peut par exemple effacer les originaux.
+    /// `-inul` tait ses fenêtres d'erreur, qu'Ariane affiche déjà ; le mot de passe reste demandé.
+    fn winrar(&self, dir: &Path, args: &[&OsStr]) -> io::Result<()> {
+        let program = win::winrar().ok_or_else(|| io::Error::other("WinRAR n’est pas installé"))?;
+        let mut child = std::process::Command::new(program)
+            .args(&args[..1])
+            .args(["-ibck", "-cfg-", "-inul"])
+            .args(&args[1..])
+            .current_dir(dir)
+            .spawn()?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if self.control.stop.stopped() {
+                child.kill()?;
+                child.wait()?;
+                return Err(io::Error::other("Arrêté"));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        Err(io::Error::other(match status.code() {
+            Some(0) => return Ok(()),
+            Some(1) => "WinRAR a laissé des fichiers de côté".into(),
+            Some(3 | 13) => "Archive abîmée ou illisible".into(),
+            Some(5) => "Écriture impossible, le disque est peut-être plein".into(),
+            Some(11) => "Mot de passe incorrect".into(),
+            Some(255) => "Annulé dans WinRAR".into(),
+            code => format!("WinRAR a échoué (code {})", code.unwrap_or(-1)),
+        }))
     }
 
     fn rename(&mut self, moves: &[(PathBuf, PathBuf)]) {
@@ -635,6 +781,26 @@ pub fn free_name(path: &Path) -> PathBuf {
         .expect("il reste toujours un numéro")
 }
 
+/// Nom sans extension ; « sauvegarde.tar.gz » donne « sauvegarde ».
+fn stem(path: &Path) -> String {
+    let full = name(path);
+    let ext = crate::entree::extension(&full);
+    let stem = if ext.is_empty() { full.as_str() } else { &full[..full.len() - ext.len() - 1] };
+    stem.strip_suffix(".tar").unwrap_or(stem).into()
+}
+
+/// Archive à créer pour ces éléments : le nom du seul choisi, sinon celui de leur dossier.
+pub fn zip_name(sources: &[PathBuf]) -> Option<PathBuf> {
+    let first = sources.first()?;
+    let dir = first.parent()?;
+    let base = match sources {
+        [one] if plain_dir(one) => name(one),
+        [one] => stem(one),
+        _ => dir.file_name().map_or("Archive".into(), |name| name.to_string_lossy().into_owned()),
+    };
+    Some(free_name(&dir.join(format!("{base}.zip"))))
+}
+
 /// Message d'erreur utile, avec le nom de l'application qui bloque le fichier s'il y en a une.
 fn explain(path: &Path, error: &io::Error) -> String {
     match error.raw_os_error() {
@@ -921,5 +1087,81 @@ mod tests {
         assert!(report.steps.is_empty());
         drop(held);
         assert_eq!(s.state(), before);
+    }
+
+    #[test]
+    fn zip_then_extract_gives_the_same_files_and_undoes() {
+        if win::winrar().is_none() {
+            return;
+        }
+        let files = [("Été/ça 日本 🎉.txt", "a"), ("Été/vide/x.txt", "b"), ("@liste.txt", "c"), ("-tiret.txt", "d")];
+        let sandbox = Sandbox::new(&files);
+        let before = sandbox.state();
+        let sources = vec![sandbox.at("Été"), sandbox.at("@liste.txt"), sandbox.at("-tiret.txt")];
+        let zipped = go(Job::Zip { sources, to: sandbox.at("tout.zip") });
+        assert_eq!(zipped.errors, []);
+        // Le nom est pris : l'extraction choisit un dossier neuf.
+        fs::create_dir(sandbox.at("tout")).unwrap();
+        let out = go(Job::Extract(vec![sandbox.at("tout.zip")]));
+        assert_eq!(out.errors, []);
+        for (path, content) in files {
+            assert_eq!(fs::read_to_string(sandbox.at("tout (2)").join(path)).unwrap(), content);
+        }
+        assert_eq!(undo(&out.steps).errors, []);
+        assert_eq!(undo(&zipped.steps).errors, []);
+        fs::remove_dir(sandbox.at("tout")).unwrap();
+        assert_eq!(sandbox.state(), before);
+    }
+
+    #[test]
+    fn an_opened_archive_is_read_only_and_keeps_its_place() {
+        if win::winrar().is_none() {
+            return;
+        }
+        let sandbox = Sandbox::new(&[("Été/a.txt", "a")]);
+        let zip = sandbox.at("Été.zip");
+        assert_eq!(go(Job::Zip { sources: vec![sandbox.at("Été")], to: zip.clone() }).errors, []);
+        let opened = go(Job::Unpack(zip.clone()));
+        assert_eq!((opened.errors.len(), opened.steps.len()), (0, 0));
+        let place = archives::place(&zip).unwrap();
+        assert_eq!(fs::read_to_string(place.join("Été/a.txt")).unwrap(), "a");
+        assert_eq!(archives::above(&place).as_deref(), Some(sandbox.0.path()));
+        assert_eq!(archives::steps(&place.join("Été")).nth(2).as_deref(), Some(sandbox.0.path()));
+        for job in [
+            Job::Trash(vec![place.join("Été")]),
+            Job::NewFile(place.join("b.txt")),
+            Job::Copy { sources: vec![zip.clone()], dest: place.clone(), clash: Clash::KeepBoth },
+        ] {
+            assert_eq!(go(job).errors.len(), 1);
+        }
+        let out = Job::Copy { sources: vec![place.join("Été")], dest: sandbox.at("Été"), clash: Clash::KeepBoth };
+        assert_eq!(go(out).errors, []);
+        assert_eq!(fs::read_to_string(sandbox.at("Été/Été/a.txt")).unwrap(), "a");
+        fs::remove_dir_all(place.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_broken_archive_is_reported_and_leaves_nothing() {
+        if win::winrar().is_none() {
+            return;
+        }
+        let sandbox = Sandbox::new(&[("casse.zip", "pas une archive")]);
+        let before = sandbox.state();
+        let report = go(Job::Extract(vec![sandbox.at("casse.zip")]));
+        assert_eq!((report.errors.len(), report.steps.len()), (1, 0));
+        assert_eq!(sandbox.state(), before);
+    }
+
+    #[test]
+    fn a_zip_is_named_after_what_it_holds() {
+        let sandbox = Sandbox::new(&[("v1.2/a.txt", ""), ("notes.tar.gz", "")]);
+        let named = |paths: &[&str]| {
+            let paths: Vec<_> = paths.iter().map(|path| sandbox.at(path)).collect();
+            zip_name(&paths).unwrap()
+        };
+        assert_eq!(named(&["v1.2"]), sandbox.at("v1.2.zip"));
+        assert_eq!(named(&["notes.tar.gz"]), sandbox.at("notes.zip"));
+        assert_eq!(named(&["v1.2/a.txt", "v1.2/b.txt"]), sandbox.at("v1.2/v1.2.zip"));
+        assert_eq!(zip_name(&[]), None);
     }
 }
